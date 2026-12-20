@@ -4,7 +4,7 @@
  */
 'use client';
 
-import { useState, useRef } from 'react';
+import { useState, useRef, useEffect } from 'react';
 import Image from 'next/image';
 import { ModernUserIcon, ModernIconVariant } from './ui/ModernUserIcon';
 
@@ -38,18 +38,33 @@ export function AvatarPicker({ currentAvatar, onAvatarChange }: AvatarPickerProp
   const isEmoji = !isImage && !isModern && (currentAvatar?.length <= 4);
 
   const [tab, setTab] = useState<'modern' | 'emoji' | 'upload'>(isModern ? 'modern' : isImage ? 'upload' : 'emoji');
+  const [uploadError, setUploadError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!showPicker) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setShowPicker(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [showPicker]);
 
   const handleFileUpload = (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     if (file) {
+      setUploadError(null);
       if (!file.type.startsWith('image/')) {
-        alert('Please upload an image file.');
+        setUploadError('Please upload a PNG, JPG, or GIF image file.');
         return;
       }
 
       if (file.size > 5 * 1024 * 1024) {
-        alert('File is too large! Please upload an image smaller than 5MB.');
+        setUploadError('File is too large. Upload an image smaller than 5MB.');
         return;
       }
 
@@ -67,8 +82,11 @@ export function AvatarPicker({ currentAvatar, onAvatarChange }: AvatarPickerProp
     <div className="relative">
       {/* Avatar Display */}
       <button
+        type="button"
         onClick={() => setShowPicker(!showPicker)}
-        className="relative w-24 h-24 rounded-full overflow-hidden border-2 border-white/20 hover:border-[#00df81]/60 transition-all group shadow-lg"
+        aria-label="Change avatar"
+        aria-expanded={showPicker}
+        className="relative w-24 h-24 rounded-full overflow-hidden border-2 border-white/20 hover:border-[#00df81]/60 transition-all group shadow-lg cursor-pointer"
       >
         {isImage ? (
           <Image
@@ -84,7 +102,7 @@ export function AvatarPicker({ currentAvatar, onAvatarChange }: AvatarPickerProp
             <ModernUserIcon variant={modernVariant} className="w-full h-full" />
           </div>
         ) : isEmoji ? (
-          <div className="w-full h-full flex items-center justify-center text-5xl bg-gradient-to-br from-purple-500/20 to-pink-500/20">
+          <div className="w-full h-full flex items-center justify-center text-5xl bg-[#00df81]/10 border border-[#00df81]/25">
             {currentAvatar}
           </div>
         ) : (
@@ -109,7 +127,10 @@ export function AvatarPicker({ currentAvatar, onAvatarChange }: AvatarPickerProp
           />
 
           {/* Picker Content */}
-          <div className="absolute left-0 top-28 z-50 w-88 bg-[#090c12] border border-white/10 rounded-xl shadow-2xl p-4 backdrop-blur-xl">
+          <div
+            data-translucent="true"
+            className="absolute left-0 top-28 z-50 w-[min(22rem,calc(100vw-3rem))] bg-[#090c12] border border-white/10 rounded-xl shadow-2xl p-4 backdrop-blur-xl"
+          >
             {/* Tabs */}
             <div className="flex gap-1.5 mb-4 p-1 bg-black/40 rounded-lg border border-white/5">
               <button
@@ -214,12 +235,18 @@ export function AvatarPicker({ currentAvatar, onAvatarChange }: AvatarPickerProp
                   className="hidden"
                 />
                 <button
+                  type="button"
                   onClick={() => fileInputRef.current?.click()}
-                  className="w-full px-4 py-3 bg-[#00df81] hover:bg-[#00f590] text-black font-semibold rounded-lg transition-all flex items-center justify-center gap-2 shadow-lg shadow-[#00df81]/20"
+                  className="w-full px-4 py-3 bg-[#00df81] hover:bg-[#00f590] text-[#06190e] font-semibold rounded-lg transition-all flex items-center justify-center gap-2 shadow-lg shadow-[#00df81]/20 cursor-pointer"
                 >
                   <span>📁</span>
                   Choose Image
                 </button>
+                {uploadError && (
+                  <p role="alert" className="text-xs font-mono text-rose-400 text-center">
+                    {uploadError}
+                  </p>
+                )}
                 <p className="text-xs text-slate-400 text-center">
                   Max 5MB • PNG, JPG, GIF
                 </p>

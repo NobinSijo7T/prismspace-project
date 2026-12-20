@@ -296,8 +296,15 @@ export function NotepadPanel({ onClose }: NotepadPanelProps) {
         }
 
         .notepad-textarea::placeholder {
-          color: rgba(255, 255, 255, 0.15);
+          color: rgba(203, 213, 225, 0.42);
           letter-spacing: 0.01em;
+        }
+
+        @media (prefers-reduced-motion: reduce) {
+          .notepad-btn,
+          .notepad-tab {
+            transition: none !important;
+          }
         }
 
         .notepad-textarea::-webkit-scrollbar {
@@ -494,16 +501,18 @@ export function NotepadPanel({ onClose }: NotepadPanelProps) {
 
           {/* Close button */}
           <button
+            type="button"
             onClick={onClose}
             title="Close notepad"
+            aria-label="Close notepad"
             className="notepad-btn"
             style={{
-              width: 34,
-              height: 34,
+              width: 36,
+              height: 36,
               borderRadius: 8,
               background: 'rgba(255, 255, 255, 0.03)',
               border: '1px solid rgba(255, 255, 255, 0.08)',
-              color: 'rgba(255, 255, 255, 0.4)',
+              color: '#94a3b8',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',

@@ -97,7 +97,7 @@ export function SystemInfo() {
 
   return (
     <div className="fixed top-5 left-0 glass-dark rounded-r-2xl p-5 w-80 text-left z-[100] 
-                    border-r-4 border-r-[#00ff88] text-white
+                    border border-white/10 hover:border-[#00df81]/40 text-white
                     -translate-x-[calc(100%-30px)] opacity-70
                     transition-all duration-300 ease-in-out
                     hover:translate-x-0 hover:opacity-100">

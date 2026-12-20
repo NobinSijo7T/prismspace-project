@@ -23,6 +23,7 @@ export function DataBackup() {
   const [message, setMessage] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
   const [stats, setStats] = useState<any>(null);
   const [showConfirmClear, setShowConfirmClear] = useState(false);
+  const [pendingImport, setPendingImport] = useState<{ file: File; tables: string[] } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const loadStats = async () => {
@@ -65,21 +66,23 @@ export function DataBackup() {
         return;
       }
 
-      // Confirm before proceeding
-      const confirmed = window.confirm(
-        `This will replace all current data with the backup file.\n\n` +
-        `Backup contains:\n${validation.details?.tables?.join(', ')}\n\n` +
-        `Are you sure you want to continue?`
-      );
-
-      if (!confirmed) {
-        setMessage({ type: 'info', text: 'Import cancelled' });
-        setIsImporting(false);
-        return;
+      setPendingImport({ file, tables: validation.details?.tables || [] });
+      setIsImporting(false);
+    } catch (error: any) {
+      setMessage({ type: 'error', text: `Import failed: ${error.message}` });
+      setIsImporting(false);
+      if (fileInputRef.current) {
+        fileInputRef.current.value = '';
       }
+    }
+  };
 
-      // Import data
-      const result = await importAllData(file, {
+  const confirmPendingImport = async () => {
+    if (!pendingImport) return;
+    setIsImporting(true);
+    setMessage(null);
+    try {
+      const result = await importAllData(pendingImport.file, {
         clearTablesBeforeImport: true
       });
 
@@ -88,8 +91,6 @@ export function DataBackup() {
           type: 'success',
           text: `${result.message}. ${result.tablesImported} tables imported. Please refresh the page.`
         });
-        
-        // Reload stats
         await loadStats();
       } else {
         setMessage({ type: 'error', text: `${result.message}: ${result.error || 'Unknown error'}` });
@@ -97,6 +98,7 @@ export function DataBackup() {
     } catch (error: any) {
       setMessage({ type: 'error', text: `Import failed: ${error.message}` });
     } finally {
+      setPendingImport(null);
       setIsImporting(false);
       if (fileInputRef.current) {
         fileInputRef.current.value = '';
@@ -104,20 +106,17 @@ export function DataBackup() {
     }
   };
 
+  const cancelPendingImport = () => {
+    setPendingImport(null);
+    setMessage({ type: 'info', text: 'Import cancelled' });
+    if (fileInputRef.current) {
+      fileInputRef.current.value = '';
+    }
+  };
+
   const handleClearData = async () => {
     if (!showConfirmClear) {
       setShowConfirmClear(true);
-      return;
-    }
-
-    const confirmed = window.confirm(
-      'This will DELETE ALL DATA from the database!\n\n' +
-      'This action cannot be undone.\n\n' +
-      'Are you absolutely sure?'
-    );
-
-    if (!confirmed) {
-      setShowConfirmClear(false);
       return;
     }
 
@@ -145,6 +144,30 @@ export function DataBackup() {
         Export your entire PrismSpace database to a single JSON file, or restore from a previous backup.
         All tables, indexes, and data are included.
       </p>
+
+      {pendingImport && (
+        <div role="alert" className="mb-4 rounded-xl border border-amber-500/35 bg-amber-500/10 p-4 text-xs text-amber-200 space-y-3">
+          <p className="font-semibold">
+            Replace all current data with backup ({pendingImport.tables.join(', ') || 'all tables'})?
+          </p>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={confirmPendingImport}
+              className="px-3 py-1.5 rounded-lg bg-[#00df81] text-[#06190e] font-bold cursor-pointer"
+            >
+              Confirm Import
+            </button>
+            <button
+              type="button"
+              onClick={cancelPendingImport}
+              className="px-3 py-1.5 rounded-lg bg-white/10 text-white hover:bg-white/15 cursor-pointer"
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Stats */}
       {stats && (

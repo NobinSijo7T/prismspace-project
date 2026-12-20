@@ -33,6 +33,14 @@ from datetime import datetime
 from typing import AsyncGenerator, Optional
 
 from dotenv import load_dotenv
+from langgraph_swarm import (
+    append_run_log,
+    delete_run_record,
+    list_checkpoints,
+    load_persisted_state,
+    run_or_resume_swarm_graph,
+    save_run_record,
+)
 from fastapi import FastAPI, HTTPException, BackgroundTasks
 from fastapi import FastAPI, HTTPException, BackgroundTasks, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -111,14 +119,14 @@ app.add_middleware(
 install_metrics(app)
 
 # ---------------------------------------------------------------------------
-# In-memory store (replace with Hive's persistent storage in production)
+# Persistent SQLite store + in-memory cache (restored from LangGraph DB on boot)
 # ---------------------------------------------------------------------------
 
 # agent_id -> agent dict
-_agents: dict[str, dict] = {}
-
 # agent_id -> list of log lines
-_logs: dict[str, list[str]] = {}
+# agent_id -> sanitized CreateAgentRequest dict
+_agents, _logs, _saved_requests = load_persisted_state()
+_run_requests: dict[str, "CreateAgentRequest"] = {}
 
 # Per-agent approval and cancellation state. These are intentionally kept out
 # of the JSON agent object so API responses remain serializable.
@@ -245,6 +253,12 @@ class ApproveAgentRequest(BaseModel):
     message: Optional[str] = None
 
 
+class ResumeAgentRequest(BaseModel):
+    checkpoint_id: Optional[str] = None
+    api_key: Optional[str] = None
+    worker_models: list[dict[str, str]] = Field(default_factory=list)
+
+
 class McpTokenRequest(BaseModel):
     server_name: Optional[str] = None
     env_key: str
@@ -264,6 +278,10 @@ def _log(agent_id: str, message: str) -> None:
     timestamp = datetime.utcnow().strftime("%H:%M:%S")
     entry = f"[{timestamp}] {message}"
     _logs.setdefault(agent_id, []).append(entry)
+    try:
+        append_run_log(agent_id, entry)
+    except Exception:
+        pass
 
 
 # ---------------------------------------------------------------------------
@@ -2316,307 +2334,239 @@ async def _run_worker_react(
 
 
 # ---------------------------------------------------------------------------
-# Background task: real LLM-powered agent run
+# Background task: LangGraph persistent multi-agent orchestration
 # ---------------------------------------------------------------------------
 
-async def _run_hive_agent(agent_id: str, request: CreateAgentRequest) -> None:
+
+def _reconstruct_agent_request(
+    agent_id: str,
+    api_key_override: Optional[str] = None,
+    worker_models_override: Optional[list[dict[str, str]]] = None,
+) -> CreateAgentRequest:
+    cached = _run_requests.get(agent_id)
+    if cached is not None:
+        req = cached.model_copy(deep=True)
+    else:
+        agent = _agents.get(agent_id, {})
+        saved = _saved_requests.get(agent_id, {})
+        req = CreateAgentRequest(
+            objective=saved.get("objective") or agent.get("objective") or "",
+            model=saved.get("model") or agent.get("model") or "nvidia/nemotron-3.5-lightning-30b-a3b",
+            provider=saved.get("provider") or agent.get("provider") or "nvidia",
+            api_key=None,
+            max_agents=int(saved.get("max_agents") or agent.get("max_agents") or 3),
+            human_in_loop=bool(
+                saved["human_in_loop"] if "human_in_loop" in saved else agent.get("human_in_loop", True)
+            ),
+            user_id=saved.get("user_id") or agent.get("user_id"),
+            worker_models=saved.get("worker_models") or agent.get("worker_models") or [],
+        )
+
+    if api_key_override:
+        req.api_key = api_key_override
+    if worker_models_override:
+        req.worker_models = worker_models_override
+    return req
+
+
+async def _execute_swarm_graph(
+    agent_id: str,
+    request: CreateAgentRequest,
+    *,
+    is_fresh: bool = True,
+    resume_decision: Optional[bool] = None,
+    checkpoint_id: Optional[str] = None,
+) -> None:
     """
-    Drives the agent through its lifecycle stages and executes either a single
-    ReAct agent or a coordinated multi-agent swarm (Agent-A, Agent-B, Agent-C)
-    with Playwright browser automation and MCP tools.
+    Execute, HITL-resume, crash-resume, or time-travel replay a multi-agent run
+    through LangGraph + AsyncSqliteSaver checkpoints.
     """
     agent = _agents[agent_id]
     started = time.perf_counter()
+    _run_requests[agent_id] = request
+    _saved_requests[agent_id] = {
+        k: v
+        for k, v in request.model_dump().items()
+        if k != "api_key"
+    }
 
-    try:
-        semantic_plan = await asyncio.to_thread(
-            _plan_swarm_tasks, request.objective, request.max_agents
-        )
-        tab_mode = semantic_plan.get("tab_mode", "separate_tabs")
-        tab_reason = semantic_plan.get("reason", "")
-        assignments_by_worker = {
-            a["worker"]: a for a in semantic_plan.get("assignments", [])
-        }
-        agent["semantic_plan"] = semantic_plan
+    def _plan_fn(objective: str, max_agents: int) -> dict:
+        return _plan_swarm_tasks(objective, max_agents)
 
+    def _init_browser_fn(
+        aid: str,
+        *,
+        max_agents: int,
+        tab_mode: str,
+        tab_reason: str,
+        semantic_plan: dict,
+    ) -> None:
+        a = _agents[aid]
+        a["semantic_plan"] = semantic_plan
+        sub_agents = [f"Agent-{chr(65+i)}" for i in range(max_agents)]
+        a["selected_agents"] = sub_agents
         init_browser_session(
-            agent_id,
-            max_agents=request.max_agents,
+            aid,
+            max_agents=max_agents,
             tab_mode=tab_mode,
             tab_reason=tab_reason,
             semantic_plan=semantic_plan,
         )
-        _log(agent_id, f"Initialising Hive runtime ({request.provider}/{request.model})")
-        sem_meta = semantic_plan.get("semantic_model", {})
-        _log(
-            agent_id,
-            f"🧭 Semantic Model ({sem_meta.get('backend', 'faiss')}, "
-            f"{sem_meta.get('index_vectors', 0)} vectors) → mode={tab_mode} | {tab_reason}",
-        )
-        await asyncio.sleep(0.05)
-
-        # --- Planning phase ---
-        agent["status"] = "planning"
-        agent["updated_at"] = datetime.utcnow().isoformat()
-        _log(agent_id, f"Compiling execution DAG for: <<{request.objective}>>")
-        await asyncio.sleep(0.05)
-
-        _log(agent_id, f"Spawning {request.max_agents} specialised sub-agents")
-        sub_agents = [f"Agent-{chr(65+i)}" for i in range(request.max_agents)]
-        agent["selected_agents"] = sub_agents
+        assignments_by_worker = {
+            item["worker"]: item for item in semantic_plan.get("assignments", [])
+        }
         for i, sa in enumerate(sub_agents):
             w_prov, w_model, _ = _resolve_worker_llm(i, request)
             subtask_preview = (assignments_by_worker.get(sa, {}).get("subtask") or "")[:72]
             tab_label = assignments_by_worker.get(sa, {}).get("tab_label", "")
-            _log(agent_id, f"   -> {sa} [{tab_label}] ready ({w_prov}/{w_model}) :: {subtask_preview}")
-            await asyncio.sleep(0.02)
+            _log(aid, f"   -> {sa} [{tab_label}] ready ({w_prov}/{w_model}) :: {subtask_preview}")
+        save_run_record(a)
 
-        # --- Running phase ---
-        agent["status"] = "running"
-        agent["updated_at"] = datetime.utcnow().isoformat()
+    async def _run_single_fn(aid: str) -> str:
+        _log(aid, f"Sending prompt to {request.provider}/{request.model}...")
+        res = await _call_llm_provider(
+            request.provider,
+            request.model,
+            request.objective,
+            request.chat_history,
+            api_key=request.api_key,
+        )
+        _log(aid, f"Received response from {request.provider} ({len(res)} chars)")
+        return await _tool_use_loop(aid, res, request, worker="Agent-A")
 
-        # --- Human-in-the-Loop checkpoint ---
-        if request.human_in_loop:
-            agent["status"] = "awaiting_approval"
-            agent["updated_at"] = datetime.utcnow().isoformat()
-            _log(agent_id, "Human-in-the-Loop checkpoint -- waiting for approval...")
-            for _ in range(300):
-                if agent.get("approved") is True:
-                    _log(agent_id, "[OK] Approved -- resuming execution")
-                    break
-                if agent.get("approved") is False:
-                    agent["status"] = "cancelled"
-                    agent["updated_at"] = datetime.utcnow().isoformat()
-                    _log(agent_id, "[STOP] Execution cancelled by operator")
-                    return
-                await asyncio.sleep(1)
-            else:
-                agent["status"] = "failed"
-                _log(agent_id, "[WARN] Approval timeout -- aborting")
-                return
+    async def _run_worker_fn(
+        aid: str,
+        *,
+        worker: str,
+        role_title: str,
+        role_instructions: str,
+        worker_objective: str,
+        worker_index: int,
+        max_iterations: int,
+        max_correction_attempts: int,
+    ) -> str:
+        return await _run_worker_react(
+            aid,
+            request,
+            worker=worker,
+            role_title=role_title,
+            role_instructions=role_instructions,
+            worker_objective=worker_objective,
+            worker_index=worker_index,
+            max_iterations=max_iterations,
+            max_correction_attempts=max_correction_attempts,
+        )
 
-        agent["status"] = "running"
-        agent["updated_at"] = datetime.utcnow().isoformat()
+    def _on_status_fn(
+        aid: str,
+        status: str,
+        graph_node: Optional[str],
+        extra: Optional[dict],
+    ) -> None:
+        a = _agents.get(aid)
+        if not a:
+            return
+        a["status"] = status
+        if graph_node:
+            a["graph_node"] = graph_node
+        a["resumable"] = status in ("failed", "cancelled", "awaiting_approval")
+        a["updated_at"] = datetime.utcnow().isoformat()
+        if extra:
+            a.update(extra)
+        save_run_record(a)
 
-        if request.max_agents <= 1:
-            # --- Single-agent execution ---
-            _log(agent_id, f"Sending prompt to {request.provider}/{request.model}...")
-            result_text = await _call_llm_provider(
-                request.provider,
-                request.model,
-                request.objective,
-                request.chat_history,
-                api_key=request.api_key,
-            )
-            _log(agent_id, f"Received response from {request.provider} ({len(result_text)} chars)")
-            result_text = await _tool_use_loop(agent_id, result_text, request, worker="Agent-A")
+    fallback_state = {
+        "agent_id": agent_id,
+        "objective": request.objective,
+        "provider": request.provider,
+        "model": request.model,
+        "max_agents": request.max_agents,
+        "human_in_loop": request.human_in_loop,
+        "retry_count": 0,
+        "validation_passed": False,
+    }
+
+    try:
+        if is_fresh:
+            _log(agent_id, f"Initialising LangGraph Hive runtime ({request.provider}/{request.model})")
         else:
-            # --- Multi-agent coordinated swarm driven by semantic_mode plan ---
-            needs_tools = bool(
-                re.search(
-                    r"\b(http|https|www\.|browser|playwright|navigate|click|scrape|crawl|screenshot|extract|search|file|read|write|git|github|figma|gmail|sql|sqlite|memory|terminal|run|check|inspect)\b",
-                    request.objective,
-                    re.IGNORECASE,
-                )
-            )
-            require_tool_for_workers = 1 if needs_tools else 0
+            save_run_record(agent)
 
-            plan_a = assignments_by_worker.get("Agent-A", {})
-            plan_b = assignments_by_worker.get("Agent-B", {})
-            plan_c = assignments_by_worker.get("Agent-C", {})
+        outcome = await run_or_resume_swarm_graph(
+            agent_id=agent_id,
+            initial_state=fallback_state if is_fresh else None,
+            fallback_initial_state=fallback_state,
+            resume_decision=resume_decision,
+            checkpoint_id=checkpoint_id,
+            plan_fn=_plan_fn,
+            init_browser_fn=_init_browser_fn,
+            get_browser_state_fn=get_browser_state,
+            run_single_fn=_run_single_fn,
+            run_worker_fn=_run_worker_fn,
+            log_fn=_log,
+            on_status_fn=_on_status_fn,
+        )
 
-            subtask_a = plan_a.get("subtask") or request.objective
-            subtask_b = plan_b.get("subtask") or request.objective
-            subtask_c = plan_c.get("subtask") or "Verify findings and synthesize final answer."
+        if outcome["status"] == "interrupted":
+            agent["status"] = "awaiting_approval"
+            agent["graph_node"] = "approval_node"
+            agent["resumable"] = True
+            agent["updated_at"] = datetime.utcnow().isoformat()
+            save_run_record(agent)
+            return
 
-            url_a = plan_a.get("target_url")
-            url_b = plan_b.get("target_url")
-            url_a_hint = f"\nAssigned URL: {url_a}" if url_a else ""
-            url_b_hint = f"\nAssigned URL: {url_b}" if url_b else ""
+        gstate = outcome.get("state") or {}
+        if gstate.get("last_node") == "cancelled_end" or gstate.get("approved") is False:
+            agent["status"] = "cancelled"
+            agent["graph_node"] = "cancelled_end"
+            agent["resumable"] = True
+            agent["updated_at"] = datetime.utcnow().isoformat()
+            save_run_record(agent)
+            mark_browser_run_finished(agent_id)
+            return
 
-            if tab_mode == "same_tab":
-                _log(agent_id, "Running Agent-A → Agent-B → Agent-C collaboratively in the SAME shared browser tab...")
-
-                out_a = await _run_worker_react(
-                    agent_id,
-                    request,
-                    worker="Agent-A",
-                    role_title="Navigator",
-                    role_instructions=(
-                        "You share a SINGLE browser tab (`shared-tab`) with your peer agents. "
-                        "Perform your assigned initial step first (e.g. `browser_navigate` to the target URL or `https://duckduckgo.com/?q=<query>` for web searches, `browser_type`, or `browser_click`) "
-                        "so the shared page is left in the right state for Agent-B."
-                    ),
-                    worker_objective=(
-                        f"Primary Objective: {request.objective}{url_a_hint}\n"
-                        f"Your Assigned Subtask (Agent-A): {subtask_a}\n\n"
-                        "Execute your step in the shared browser tab and report exact observed facts."
-                    ),
-                    worker_index=0,
-                    max_iterations=5,
-                    max_correction_attempts=require_tool_for_workers,
-                )
-
-                shared_state = get_browser_state(agent_id)
-                shared_url = shared_state.get("active_url", "about:blank")
-                shared_url_hint = (
-                    f"\nShared Tab Current URL: {shared_url}"
-                    if shared_url and shared_url != "about:blank"
-                    else url_b_hint
-                )
-
-                out_b = await _run_worker_react(
-                    agent_id,
-                    request,
-                    worker="Agent-B",
-                    role_title="Analyst",
-                    role_instructions=(
-                        "You share the SAME browser tab (`shared-tab`) that Agent-A already opened. "
-                        "Do NOT assume a blank tab — interact directly with the active page (`browser_extract`, `browser_click`, `browser_scroll`) "
-                        "and run any needed MCP tools (`set_memory`, `write_query`, `github_*`, `figma_*`, `read_file`)."
-                    ),
-                    worker_objective=(
-                        f"Primary Objective: {request.objective}{shared_url_hint}\n"
-                        f"Your Assigned Subtask (Agent-B): {subtask_b}\n\n"
-                        f"Agent-A (Navigator) completed in this shared tab:\n{out_a[:3000]}\n\n"
-                        "Continue working in this same browser tab / MCP tools and report your exact findings."
-                    ),
-                    worker_index=1,
-                    max_iterations=5,
-                    max_correction_attempts=0,
-                )
-
-                if request.max_agents >= 3:
-                    shared_state = get_browser_state(agent_id)
-                    shared_url = shared_state.get("active_url", "about:blank")
-                    shared_url_hint = (
-                        f"\nShared Tab Current URL: {shared_url}"
-                        if shared_url and shared_url != "about:blank"
-                        else ""
-                    )
-
-                    result_text = await _run_worker_react(
-                        agent_id,
-                        request,
-                        worker="Agent-C",
-                        role_title="Verifier",
-                        role_instructions=(
-                            "You share the SAME browser tab (`shared-tab`). "
-                            "Optionally call `browser_screenshot` or `browser_extract` on the active shared page to verify details, "
-                            "then synthesize the complete final answer combining Agent-A and Agent-B's real results."
-                        ),
-                        worker_objective=(
-                            f"Primary Objective: {request.objective}{shared_url_hint}\n"
-                            f"Your Assigned Subtask (Agent-C): {subtask_c}\n\n"
-                            f"## Agent-A (Navigator) Output\n{out_a[:3000]}\n\n"
-                            f"## Agent-B (Analyst) Output\n{out_b[:3000]}\n\n"
-                            "Verify on the shared tab if needed and synthesize the complete final answer."
-                        ),
-                        worker_index=2,
-                        max_iterations=4,
-                        max_correction_attempts=0,
-                    )
-                else:
-                    result_text = f"### Agent-A (Shared Tab · Navigator)\n{out_a}\n\n### Agent-B (Shared Tab · Analyst)\n{out_b}"
-            else:
-                _log(agent_id, "Launching Agent-A (Tab 1) and Agent-B (Tab 2) concurrently in separate browser tabs...")
-
-                # Run Worker A (Tab 1) and Worker B (Tab 2) in parallel in separate tabs!
-                out_a, out_b = await asyncio.gather(
-                    _run_worker_react(
-                        agent_id,
-                        request,
-                        worker="Agent-A",
-                        role_title="Navigator",
-                        role_instructions=(
-                            "You own Browser Tab 1 (`Agent-A`). Work independently in your own isolated browser tab. "
-                            "If your subtask involves a URL, website, or web search/research (even without an explicit URL), "
-                            "use `browser_navigate` (e.g. target URL or `https://duckduckgo.com/?q=<query>`), `browser_click`, "
-                            "`browser_extract`, or `browser_screenshot` to inspect real web results. "
-                            "Otherwise use the relevant MCP/workspace tools."
-                        ),
-                        worker_objective=(
-                            f"Primary Objective: {request.objective}{url_a_hint}\n"
-                            f"Your Assigned Subtask (Tab 1 · Agent-A): {subtask_a}\n\n"
-                            "Perform your assigned subtask in Browser Tab 1 and report exact observed facts."
-                        ),
-                        worker_index=0,
-                        max_iterations=5,
-                        max_correction_attempts=require_tool_for_workers,
-                    ),
-                    _run_worker_react(
-                        agent_id,
-                        request,
-                        worker="Agent-B",
-                        role_title="Analyst",
-                        role_instructions=(
-                            "You own Browser Tab 2 (`Agent-B`). Work concurrently in your own isolated browser tab. "
-                            "Use `browser_navigate`, `browser_extract`, `browser_scroll`, and MCP tools "
-                            "(`set_memory`, `write_query`, `github_*`, `figma_*`, `read_file`) to complete your assigned subtask."
-                        ),
-                        worker_objective=(
-                            f"Primary Objective: {request.objective}{url_b_hint}\n"
-                            f"Your Assigned Subtask (Tab 2 · Agent-B): {subtask_b}\n\n"
-                            "Perform your assigned subtask in Browser Tab 2 and report exact findings."
-                        ),
-                        worker_index=1,
-                        max_iterations=5,
-                        max_correction_attempts=require_tool_for_workers,
-                    ),
-                )
-
-                if request.max_agents >= 3:
-                    b_state = get_browser_state(agent_id)
-                    active_urls = [
-                        f"{w_id}: {w_data.get('url')}"
-                        for w_id, w_data in (b_state.get("workers") or {}).items()
-                        if w_data.get("url") and w_data.get("url") != "about:blank"
-                    ]
-                    url_hint = ("\nActive Tab URLs:\n- " + "\n- ".join(active_urls)) if active_urls else ""
-
-                    # Worker C: Tab 3 Verifier & Final Synthesizer
-                    result_text = await _run_worker_react(
-                        agent_id,
-                        request,
-                        worker="Agent-C",
-                        role_title="Verifier",
-                        role_instructions=(
-                            "You own Browser Tab 3 (`Agent-C`). Your job is verification and final synthesis. "
-                            "If webpages were inspected, you may optionally call `browser_navigate` + `browser_screenshot` or `get_memory` "
-                            "in Tab 3 to verify key details, then produce a clear, accurate final answer combining Agent-A and Agent-B's real results."
-                        ),
-                        worker_objective=(
-                            f"Primary Objective: {request.objective}{url_hint}\n"
-                            f"Your Assigned Subtask (Tab 3 · Agent-C): {subtask_c}\n\n"
-                            f"## Agent-A (Tab 1 · Navigator) Output\n{out_a[:3000]}\n\n"
-                            f"## Agent-B (Tab 2 · Analyst) Output\n{out_b[:3000]}\n\n"
-                            "Verify any critical details if needed and synthesize the complete final answer."
-                        ),
-                        worker_index=2,
-                        max_iterations=4,
-                        max_correction_attempts=0,
-                    )
-                else:
-                    result_text = f"### Agent-A (Tab 1 · Navigator)\n{out_a}\n\n### Agent-B (Tab 2 · Analyst)\n{out_b}"
-
-        _log(agent_id, "Running validation checks...")
-        await asyncio.sleep(0.05)
-
-        # --- Complete ---
         agent["status"] = "completed"
+        agent["graph_node"] = gstate.get("last_node") or "validate_node"
+        agent["resumable"] = False
         agent["updated_at"] = datetime.utcnow().isoformat()
-        agent["result"] = result_text
+        agent["result"] = gstate.get("final_result") or ""
         _log(agent_id, "Task completed successfully!")
+        save_run_record(agent)
+        mark_browser_run_finished(agent_id)
+        _record_runtime_event(agent, request, started)
 
     except Exception as exc:
         agent["status"] = "failed"
+        agent["resumable"] = True
         agent["updated_at"] = datetime.utcnow().isoformat()
         error_msg = str(exc)
         agent["result"] = f"Error: {error_msg}"
         _log(agent_id, f"[ERROR] Agent failed: {error_msg}")
-    finally:
+        save_run_record(agent)
         mark_browser_run_finished(agent_id)
         _record_runtime_event(agent, request, started)
+
+
+async def _run_hive_agent(agent_id: str, request: CreateAgentRequest) -> None:
+    """Start a fresh LangGraph-orchestrated multi-agent run."""
+    await _execute_swarm_graph(agent_id, request, is_fresh=True)
+
+
+async def _resume_hive_agent(
+    agent_id: str,
+    request: CreateAgentRequest,
+    *,
+    resume_decision: Optional[bool] = None,
+    checkpoint_id: Optional[str] = None,
+) -> None:
+    """Resume an interrupted/failed run or replay from a specific checkpoint."""
+    await _execute_swarm_graph(
+        agent_id,
+        request,
+        is_fresh=False,
+        resume_decision=resume_decision,
+        checkpoint_id=checkpoint_id,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -2812,11 +2762,14 @@ async def create_agent(
         "result": None,
         "approved": None,
         "pending_approval": None,
+        "resumable": False,
+        "graph_node": "initialising",
         "intelligence": intelligence,
     }
 
     _agents[agent_id] = agent
     _logs[agent_id] = []
+    save_run_record(agent, request.model_dump())
 
     # Log intelligence results
     if intelligence and "error" not in intelligence:
@@ -2849,8 +2802,12 @@ async def get_agent_browser(agent_id: str):
 
 
 @app.post("/api/agents/{agent_id}/approve")
-async def approve_agent(agent_id: str, body: ApproveAgentRequest):
-    """Human-in-the-loop approval or rejection of a paused agent."""
+async def approve_agent(
+    agent_id: str,
+    body: ApproveAgentRequest,
+    background_tasks: BackgroundTasks,
+):
+    """Human-in-the-loop approval or rejection of a paused agent (via LangGraph resume)."""
     agent = _agents.get(agent_id)
     if not agent:
         raise HTTPException(status_code=404, detail="Agent not found")
@@ -2864,9 +2821,9 @@ async def approve_agent(agent_id: str, body: ApproveAgentRequest):
         _log(agent_id, f"👤 Operator {'approved' if body.approved else 'rejected'} `{pending_tool.get('tool')}`" + (f": {body.message}" if body.message else ""))
         event.set()
         return {"ok": True, "action": "approved" if body.approved else "rejected", "tool": pending_tool.get("tool")}
-        
+
     # If already approved/rejected, ignore duplicate clicks from UI
-    if agent.get("approved") is not None:
+    if agent.get("approved") is not None and agent.get("status") != "awaiting_approval":
         return {"ok": True, "action": "already_handled"}
 
     if agent["status"] != "awaiting_approval":
@@ -2875,20 +2832,92 @@ async def approve_agent(agent_id: str, body: ApproveAgentRequest):
     agent["approved"] = body.approved
     # Optimistically update status to prevent UI polling race conditions
     agent["status"] = "running" if body.approved else "cancelled"
+    agent["resumable"] = not body.approved
     agent["updated_at"] = datetime.utcnow().isoformat()
-    
+    save_run_record(agent)
+
     action = "approved" if body.approved else "rejected"
     _log(agent_id, f"👤 Operator {action}" + (f": {body.message}" if body.message else ""))
+
+    req_obj = _reconstruct_agent_request(agent_id)
+    background_tasks.add_task(
+        _resume_hive_agent,
+        agent_id,
+        req_obj,
+        resume_decision=body.approved,
+    )
     return {"ok": True, "action": action}
+
+
+@app.post("/api/agents/{agent_id}/resume")
+async def resume_agent(
+    agent_id: str,
+    background_tasks: BackgroundTasks,
+    body: Optional[ResumeAgentRequest] = None,
+):
+    """Resume an interrupted/failed/cancelled swarm run or replay from a checkpoint_id."""
+    agent = _agents.get(agent_id)
+    if not agent:
+        raise HTTPException(status_code=404, detail="Agent not found")
+
+    if agent.get("status") in ("initialising", "planning", "running"):
+        return agent
+
+    checkpoint_id = body.checkpoint_id if body else None
+    api_key = body.api_key if body else None
+    worker_models = body.worker_models if body and body.worker_models else None
+
+    if worker_models:
+        agent["worker_models"] = worker_models
+
+    # If previously rejected/cancelled at HITL, unblock approval on explicit resume
+    if agent.get("status") == "cancelled" or agent.get("approved") is False:
+        agent["approved"] = True
+
+    agent["status"] = "running"
+    agent["resumable"] = False
+    agent["result"] = None
+    agent["updated_at"] = datetime.utcnow().isoformat()
+    save_run_record(agent)
+
+    if checkpoint_id:
+        _log(agent_id, f"🕰️ Operator triggered Time-Travel Replay from checkpoint {checkpoint_id[:12]}")
+    else:
+        _log(agent_id, "🔄 Operator triggered LangGraph Resume from last saved checkpoint")
+
+    req_obj = _reconstruct_agent_request(
+        agent_id,
+        api_key_override=api_key,
+        worker_models_override=worker_models,
+    )
+    background_tasks.add_task(
+        _resume_hive_agent,
+        agent_id,
+        req_obj,
+        checkpoint_id=checkpoint_id,
+    )
+    return agent
+
+
+@app.get("/api/agents/{agent_id}/checkpoints")
+async def get_agent_checkpoints(agent_id: str):
+    """List saved LangGraph SQLite checkpoints for time-travel inspection & replay."""
+    if agent_id not in _agents:
+        raise HTTPException(status_code=404, detail="Agent not found")
+    checkpoints = await list_checkpoints(agent_id)
+    return {"agent_id": agent_id, "checkpoints": checkpoints}
 
 
 @app.delete("/api/agents/{agent_id}")
 async def delete_agent(agent_id: str):
-    """Remove an agent from the registry."""
+    """Remove an agent from the registry and persisted SQLite store."""
     if agent_id not in _agents:
         raise HTTPException(status_code=404, detail="Agent not found")
     _agents.pop(agent_id, None)
     _logs.pop(agent_id, None)
+    _run_requests.pop(agent_id, None)
+    _saved_requests.pop(agent_id, None)
+    delete_run_record(agent_id)
     return {"ok": True}
 
 

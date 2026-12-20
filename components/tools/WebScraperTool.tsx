@@ -190,9 +190,11 @@ export function WebScraperTool({ onClose }: WebScraperToolProps) {
         {/* Header Actions */}
         <div className="flex items-center gap-2">
           <button
+            type="button"
             onClick={onClose}
             title="Close"
-            className="w-8 h-8 rounded-lg flex items-center justify-center text-slate-400 hover:text-white bg-white/[0.03] hover:bg-rose-500/15 border border-white/[0.08] hover:border-rose-500/40 transition-all duration-200 active:scale-95"
+            aria-label="Close Web Scraper"
+            className="w-9 h-9 rounded-lg flex items-center justify-center text-white/75 hover:text-rose-200 bg-white/[0.03] hover:bg-rose-500/15 border border-white/[0.08] hover:border-rose-500/40 transition-all duration-200 active:scale-95 cursor-pointer"
           >
             <X size={15} />
           </button>

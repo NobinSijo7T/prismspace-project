@@ -32,6 +32,7 @@ import {
   EyeOff,
   GitBranch,
   Globe,
+  History,
   KeyRound,
   Layers,
   ListTree,
@@ -40,6 +41,7 @@ import {
   Plus,
   Radio,
   RefreshCw,
+  RotateCcw,
   Search,
   Send,
   Settings,
@@ -226,6 +228,8 @@ import {
   analyzeSwarmIntelligence,
   listAgents,
   approveAgent,
+  resumeAgent,
+  listAgentCheckpoints,
   streamAgentLogs,
   checkSwarmHealth,
   getAgentBrowserState,
@@ -242,6 +246,7 @@ import {
   type AgentBrowserState,
   type McpServerStatus,
   type McpTokenStatus,
+  type SwarmCheckpoint,
   type SwarmIntelligence,
 } from '@/lib/agent-swarm-client';
 import { Toaster } from 'react-hot-toast';
@@ -400,7 +405,7 @@ function TransferProgress({ status, onCancel }: { status: TransferStatus | null;
 
 // ── View types ──────────────────────────────────────────────────────────────
 type SwarmView = 'launch' | 'runs' | 'settings';
-type InspectorTab = 'dag' | 'browser' | 'logs' | 'output';
+type InspectorTab = 'dag' | 'browser' | 'logs' | 'checkpoints' | 'output';
 
 const VIEW_TABS: { id: SwarmView; label: string; icon: typeof Send }[] = [
   { id: 'launch', label: 'Mission', icon: Send },
@@ -427,6 +432,7 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
   const [mcpMessage, setMcpMessage] = useState<string | null>(null);
   const [showRemoveConfirm, setShowRemoveConfirm] = useState(false);
   const [pendingRemoveKey, setPendingRemoveKey] = useState<string | null>(null);
+  const [pendingDeleteChatId, setPendingDeleteChatId] = useState<string | null>(null);
   const [showServerPicker, setShowServerPicker] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [gmailConnected, setGmailConnected] = useState(false);
@@ -604,7 +610,11 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
   const [activeView, setActiveView] = useState<SwarmView>('launch');
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>('dag');
   const [browserState, setBrowserState] = useState<AgentBrowserState | null>(null);
+  const [checkpoints, setCheckpoints] = useState<SwarmCheckpoint[]>([]);
+  const [loadingCheckpoints, setLoadingCheckpoints] = useState(false);
+  const [resumingId, setResumingId] = useState<string | null>(null);
   const autoSwitchedBrowserRef = useRef<string | null>(null);
+  const hasLoadedAgentsRef = useRef(false);
 
   const logsEndRef = useRef<HTMLDivElement>(null);
   const cleanupLogStream = useRef<(() => void) | null>(null);
@@ -637,12 +647,24 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
     return chatSessions.filter((s) => s.title.toLowerCase().includes(query));
   }, [chatSessions, chatSearchQuery]);
 
-  const resumeSession = useCallback((sessionId: string) => {
-    setActiveSessionId(sessionId);
-    localStorage.setItem(ACTIVE_SWARM_CHAT_KEY, sessionId);
-    setRunsSubTab('chat');
-    setActiveView('runs');
-  }, []);
+  const resumeSession = useCallback(
+    (sessionId: string) => {
+      setActiveSessionId(sessionId);
+      localStorage.setItem(ACTIVE_SWARM_CHAT_KEY, sessionId);
+      setRunsSubTab('chat');
+      setActiveView('runs');
+
+      if (allChatMessages) {
+        const latestWithAgent = [...allChatMessages]
+          .filter((m) => m.sessionId === sessionId && m.agentId)
+          .sort((a, b) => b.createdAt - a.createdAt)[0];
+        if (latestWithAgent?.agentId) {
+          setSelectedId(latestWithAgent.agentId);
+        }
+      }
+    },
+    [allChatMessages],
+  );
 
   const currentSessionMessages = useLiveQuery(
     () =>
@@ -672,10 +694,15 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
     return id;
   }, []);
 
-  const deleteChatSession = async (sessionId: string) => {
+  const deleteChatSession = (sessionId: string) => {
     if (!sessionId) return;
-    const confirmed = confirm('Delete this chat and all its messages? This cannot be undone.');
-    if (!confirmed) return;
+    setPendingDeleteChatId(sessionId);
+  };
+
+  const confirmDeleteChatSession = async () => {
+    const sessionId = pendingDeleteChatId;
+    if (!sessionId) return;
+    setPendingDeleteChatId(null);
 
     try {
       await db.agent_chat_messages.where('sessionId').equals(sessionId).delete();
@@ -782,11 +809,63 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
   const refresh = useCallback(async () => {
     try {
       const data = await listAgents();
+      hasLoadedAgentsRef.current = true;
       setAgents(data);
     } catch {
       // backend offline
     }
   }, []);
+
+  const handleResumeRun = useCallback(
+    async (agent: SwarmAgent, checkpointId?: string) => {
+      setResumingId(agent.id);
+      try {
+        const apiKey = getStoredApiKey(agent.provider) ?? undefined;
+        const workerModelsPayload = agent.worker_models?.map((wm) => ({
+          model: wm.model,
+          provider: wm.provider,
+          api_key: getStoredApiKey(wm.provider) ?? undefined,
+        }));
+        await resumeAgent(agent.id, {
+          checkpoint_id: checkpointId,
+          api_key: apiKey,
+          worker_models: workerModelsPayload,
+        });
+
+        // Sync pending/failed Dexie chat message back to running
+        const linkedMsgs = await db.agent_chat_messages
+          .where('agentId')
+          .equals(agent.id)
+          .and((entry) => entry.role === 'assistant')
+          .toArray();
+        for (const msg of linkedMsgs) {
+          if (msg.id) {
+            await db.agent_chat_messages.update(msg.id, {
+              content: checkpointId
+                ? `🕰️ Replaying from LangGraph checkpoint (${checkpointId.slice(0, 8)})...`
+                : '🔄 Resuming from last LangGraph checkpoint...',
+              status: 'pending',
+              createdAt: Date.now(),
+            });
+          }
+        }
+
+        setSelectedId(agent.id);
+        setActiveView('runs');
+        await refresh();
+        toast.success(
+          checkpointId
+            ? 'Time-travel replay started from checkpoint'
+            : 'Resuming swarm from last LangGraph checkpoint',
+        );
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : 'Failed to resume swarm run');
+      } finally {
+        setResumingId(null);
+      }
+    },
+    [refresh],
+  );
 
   useEffect(() => {
     refresh();
@@ -1013,6 +1092,8 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
 
   useEffect(() => {
     const syncCompletedMessages = async () => {
+      const byId = new Map(agents.map((a) => [a.id, a]));
+
       for (const agent of agents) {
         if (!isTerminal(agent.status)) continue;
 
@@ -1030,10 +1111,30 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
           createdAt: Date.now(),
         });
       }
+
+      // Recover stale pending messages whose run dropped before SQLite persistence
+      if (backendOnline && hasLoadedAgentsRef.current && allChatMessages) {
+        for (const msg of allChatMessages) {
+          if (
+            msg.role === 'assistant' &&
+            msg.status === 'pending' &&
+            msg.agentId &&
+            !byId.has(msg.agentId) &&
+            Date.now() - msg.createdAt > 15000 &&
+            msg.id
+          ) {
+            await db.agent_chat_messages.update(msg.id, {
+              content:
+                'Run interrupted before checkpoint persistence (server restarted or cleared). Launch a new run to continue.',
+              status: 'failed',
+            });
+          }
+        }
+      }
     };
 
     syncCompletedMessages().catch(console.error);
-  }, [agents]);
+  }, [agents, backendOnline, allChatMessages]);
 
   // Auto-switch the inspector from Pipeline to Output when a run finishes
   useEffect(() => {
@@ -1103,6 +1204,31 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
       clearInterval(timer);
     };
   }, [selectedId, selectedAgent?.status]);
+
+  // Fetch LangGraph checkpoints for selected run (for Resume & Time-Travel UI)
+  useEffect(() => {
+    if (!selectedId) {
+      setCheckpoints([]);
+      return;
+    }
+
+    let cancelled = false;
+    setLoadingCheckpoints(true);
+    listAgentCheckpoints(selectedId)
+      .then((list) => {
+        if (!cancelled) setCheckpoints(list);
+      })
+      .catch(() => {
+        if (!cancelled) setCheckpoints([]);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingCheckpoints(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedId, selectedAgent?.status, inspectorTab]);
 
   const activeAgents = agents.filter((agent) => !isTerminal(agent.status)).length;
   const completedAgents = agents.filter((agent) => agent.status === 'completed').length;
@@ -1251,7 +1377,9 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
           <motion.button
             type="button"
             onClick={onClose}
-            className="grid size-8 place-items-center rounded-lg"
+            aria-label="Close Agent Swarm"
+            title="Close Agent Swarm"
+            className="grid size-9 place-items-center rounded-lg cursor-pointer"
             style={{
               border: '1px solid var(--prism-border-card)',
               background: 'var(--prism-card)',
@@ -1902,28 +2030,71 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
                         Launch a swarm to start this conversation.
                       </div>
                     )}
-                    {currentSessionMessages?.map((message) => (
-                      <div
-                        key={message.id}
-                        className="rounded-lg px-3 py-2 text-xs"
-                        style={{
-                          border: `1px solid ${message.role === 'user' ? 'rgba(0,223,129,0.18)' : 'var(--prism-border-card)'}`,
-                          background: message.role === 'user' ? 'rgba(0,223,129,0.04)' : 'var(--prism-card)',
-                        }}
-                      >
-                        <div className="mb-1 flex items-center justify-between gap-2">
-                          <span className="font-semibold" style={{ color: message.role === 'user' ? 'var(--prism-primary)' : '#fff' }}>
-                            {message.role === 'user' ? 'You' : 'Swarm'}
-                          </span>
-                          <span style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: '10px', color: 'var(--prism-muted)' }}>
-                            {message.status === 'pending' ? 'running' : formatChatTime(message.createdAt)}
-                          </span>
+                    {currentSessionMessages?.map((message) => {
+                      const linkedAgent = message.agentId
+                        ? agents.find((a) => a.id === message.agentId)
+                        : undefined;
+                      const canResumeMsg =
+                        message.role === 'assistant' &&
+                        linkedAgent &&
+                        (linkedAgent.status === 'failed' ||
+                          linkedAgent.status === 'cancelled' ||
+                          linkedAgent.resumable) &&
+                        !['initialising', 'planning', 'running'].includes(linkedAgent.status);
+
+                      return (
+                        <div
+                          key={message.id}
+                          className="rounded-lg px-3 py-2 text-xs"
+                          style={{
+                            border: `1px solid ${message.role === 'user' ? 'rgba(0,223,129,0.18)' : 'var(--prism-border-card)'}`,
+                            background: message.role === 'user' ? 'rgba(0,223,129,0.04)' : 'var(--prism-card)',
+                          }}
+                        >
+                          <div className="mb-1 flex items-center justify-between gap-2">
+                            <span className="font-semibold" style={{ color: message.role === 'user' ? 'var(--prism-primary)' : '#fff' }}>
+                              {message.role === 'user' ? 'You' : 'Swarm'}
+                            </span>
+                            <div className="flex items-center gap-2">
+                              {message.agentId && (
+                                <button
+                                  type="button"
+                                  onClick={() => setSelectedId(message.agentId!)}
+                                  className="text-[10px] font-mono text-white/40 hover:text-white/80"
+                                  title="Inspect this run"
+                                >
+                                  Inspect
+                                </button>
+                              )}
+                              <span style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: '10px', color: 'var(--prism-muted)' }}>
+                                {message.status === 'pending' ? 'running' : formatChatTime(message.createdAt)}
+                              </span>
+                            </div>
+                          </div>
+                          <p className="whitespace-pre-wrap leading-relaxed" style={{ color: 'rgba(255,255,255,0.72)' }}>
+                            {message.content}
+                          </p>
+                          {canResumeMsg && linkedAgent && (
+                            <div className="mt-2 pt-2 flex items-center gap-2 border-t border-white/5">
+                              <button
+                                type="button"
+                                onClick={() => handleResumeRun(linkedAgent)}
+                                disabled={resumingId === linkedAgent.id}
+                                className="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] font-mono font-semibold transition-colors disabled:opacity-50"
+                                style={{
+                                  background: 'rgba(0,223,129,0.14)',
+                                  color: '#00df81',
+                                  border: '1px solid rgba(0,223,129,0.35)',
+                                }}
+                              >
+                                <RotateCcw className="size-3" />
+                                {resumingId === linkedAgent.id ? 'Resuming...' : 'Resume from Checkpoint'}
+                              </button>
+                            </div>
+                          )}
                         </div>
-                        <p className="whitespace-pre-wrap leading-relaxed" style={{ color: 'rgba(255,255,255,0.72)' }}>
-                          {message.content}
-                        </p>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
 
                   {/* Swarm Interactive Chat Input Bar */}
@@ -2016,30 +2187,49 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
                       </div>
 
                       <div className="flex flex-shrink-0 flex-col items-end gap-3">
-                        {selectedAgent.status === 'awaiting_approval' && (
-                          <div className="flex gap-2">
+                        <div className="flex flex-wrap items-center justify-end gap-2">
+                          {selectedAgent.status === 'awaiting_approval' && (
+                            <>
+                              <motion.button
+                                type="button"
+                                onClick={() => approveAgent(selectedAgent.id, false).then(refresh)}
+                                className="inline-flex h-9 items-center gap-1.5 rounded-lg px-3 text-xs font-semibold"
+                                style={{ border: '1px solid rgba(248,113,113,0.25)', background: 'rgba(248,113,113,0.08)', color: '#fca5a5' }}
+                                whileTap={{ scale: 0.95 }}
+                              >
+                                <X className="size-3.5" />
+                                Reject
+                              </motion.button>
+                              <motion.button
+                                type="button"
+                                onClick={() => approveAgent(selectedAgent.id, true).then(refresh)}
+                                className="inline-flex h-9 items-center gap-1.5 rounded-lg px-3 text-xs font-semibold"
+                                style={{ background: 'var(--prism-primary)', color: '#000' }}
+                                whileTap={{ scale: 0.95 }}
+                              >
+                                <Check className="size-3.5" />
+                                Approve
+                              </motion.button>
+                            </>
+                          )}
+                          {(selectedAgent.status === 'failed' ||
+                            selectedAgent.status === 'cancelled' ||
+                            (selectedAgent.resumable &&
+                              !['initialising', 'planning', 'running', 'awaiting_approval'].includes(selectedAgent.status))) && (
                             <motion.button
                               type="button"
-                              onClick={() => approveAgent(selectedAgent.id, false).then(refresh)}
-                              className="inline-flex h-9 items-center gap-1.5 rounded-lg px-3 text-xs font-semibold"
-                              style={{ border: '1px solid rgba(248,113,113,0.25)', background: 'rgba(248,113,113,0.08)', color: '#fca5a5' }}
-                              whileTap={{ scale: 0.95 }}
-                            >
-                              <X className="size-3.5" />
-                              Reject
-                            </motion.button>
-                            <motion.button
-                              type="button"
-                              onClick={() => approveAgent(selectedAgent.id, true).then(refresh)}
-                              className="inline-flex h-9 items-center gap-1.5 rounded-lg px-3 text-xs font-semibold"
+                              onClick={() => handleResumeRun(selectedAgent)}
+                              disabled={resumingId === selectedAgent.id}
+                              className="inline-flex h-9 items-center gap-1.5 rounded-lg px-3 text-xs font-semibold disabled:opacity-50"
                               style={{ background: 'var(--prism-primary)', color: '#000' }}
                               whileTap={{ scale: 0.95 }}
+                              title="Resume from the last saved LangGraph SQLite checkpoint"
                             >
-                              <Check className="size-3.5" />
-                              Approve
+                              <RotateCcw className="size-3.5" />
+                              {resumingId === selectedAgent.id ? 'Resuming...' : 'Resume Run'}
                             </motion.button>
-                          </div>
-                        )}
+                          )}
+                        </div>
                         {/* Inspector sub-tabs */}
                         <div
                           className="flex rounded-xl p-1"
@@ -2054,6 +2244,11 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
                               dot: Boolean(browserState?.browser_used || browserState?.active),
                             },
                             { id: 'logs' as InspectorTab, label: 'Logs', icon: TerminalSquare },
+                            {
+                              id: 'checkpoints' as InspectorTab,
+                              label: `Time-Travel${checkpoints.length ? ` (${checkpoints.length})` : ''}`,
+                              icon: History,
+                            },
                             { id: 'output' as InspectorTab, label: 'Output', icon: Sparkles, dot: !!selectedAgent.result },
                           ]).map((tab) => {
                             const TabIcon = tab.icon;
@@ -2242,6 +2437,117 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
                               <p className="mt-1 text-xs" style={{ color: 'var(--prism-muted)' }}>
                                 The sub-agents are still processing this objective.
                               </p>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* LangGraph Time-Travel & Checkpoints Tab */}
+                      <div className={`h-full overflow-y-auto p-6 ${inspectorTab === 'checkpoints' ? 'block' : 'hidden'}`}>
+                        <div className="mx-auto max-w-3xl space-y-4">
+                          <div className="flex flex-wrap items-center justify-between gap-3 pb-4" style={{ borderBottom: '1px solid var(--prism-border-card)' }}>
+                            <div>
+                              <div className="flex items-center gap-2">
+                                <History className="size-4" style={{ color: 'var(--prism-primary)' }} />
+                                <h3 className="text-base font-semibold text-white">LangGraph Time-Travel Checkpoints</h3>
+                              </div>
+                              <p className="mt-1 text-xs" style={{ color: 'var(--prism-muted)' }}>
+                                Every node transition is persisted to SQLite. Resume interrupted runs or fork execution from any earlier checkpoint.
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => handleResumeRun(selectedAgent)}
+                              disabled={
+                                resumingId === selectedAgent.id ||
+                                ['initialising', 'planning', 'running'].includes(selectedAgent.status)
+                              }
+                              className="inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-semibold disabled:opacity-40"
+                              style={{
+                                background: 'rgba(0,223,129,0.15)',
+                                color: '#00df81',
+                                border: '1px solid rgba(0,223,129,0.35)',
+                              }}
+                            >
+                              <RotateCcw className="size-3.5" />
+                              Resume Latest
+                            </button>
+                          </div>
+
+                          {loadingCheckpoints ? (
+                            <p className="text-xs font-mono" style={{ color: 'var(--prism-muted)' }}>Loading checkpoints...</p>
+                          ) : checkpoints.length === 0 ? (
+                            <div
+                              className="rounded-xl p-8 text-center text-xs"
+                              style={{
+                                border: '1px dashed var(--prism-border-card)',
+                                background: 'var(--prism-card)',
+                                color: 'var(--prism-muted)',
+                              }}
+                            >
+                              No LangGraph checkpoints recorded for this run yet.
+                            </div>
+                          ) : (
+                            <div className="space-y-2.5">
+                              {checkpoints.map((cp) => (
+                                <div
+                                  key={cp.checkpoint_id}
+                                  className="flex flex-wrap items-center justify-between gap-3 rounded-xl px-4 py-3"
+                                  style={{
+                                    border: '1px solid var(--prism-border-card)',
+                                    background: 'var(--prism-card)',
+                                  }}
+                                >
+                                  <div className="min-w-0 space-y-1">
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      <span
+                                        className="rounded px-2 py-0.5 text-[11px] font-mono font-semibold"
+                                        style={{ background: 'rgba(0,223,129,0.12)', color: '#00df81' }}
+                                      >
+                                        Step {cp.step}
+                                      </span>
+                                      <span className="text-xs font-mono font-semibold text-white">
+                                        {cp.last_node}
+                                      </span>
+                                      {cp.next?.length > 0 && (
+                                        <span className="text-[11px] font-mono" style={{ color: 'var(--prism-muted)' }}>
+                                          → next: {cp.next.join(', ')}
+                                        </span>
+                                      )}
+                                      {cp.tab_mode && (
+                                        <span className="rounded px-1.5 py-0.5 text-[10px] font-mono bg-white/5 text-white/60">
+                                          {cp.tab_mode}
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono text-white/45">
+                                      <span>id: {cp.checkpoint_id.slice(0, 12)}</span>
+                                      {cp.has_plan && <span className="text-[#00df81]/80">• plan</span>}
+                                      {cp.has_out_a && <span className="text-[#00df81]/80">• Agent-A</span>}
+                                      {cp.has_out_b && <span className="text-[#00df81]/80">• Agent-B</span>}
+                                      {cp.has_out_c && <span className="text-[#00df81]/80">• Agent-C</span>}
+                                      {cp.has_final && <span className="text-[#00df81]/80">• final</span>}
+                                    </div>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleResumeRun(selectedAgent, cp.checkpoint_id)}
+                                    disabled={
+                                      resumingId === selectedAgent.id ||
+                                      ['initialising', 'planning', 'running'].includes(selectedAgent.status)
+                                    }
+                                    className="inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-mono font-semibold transition-colors disabled:opacity-40"
+                                    style={{
+                                      border: '1px solid var(--prism-border-card)',
+                                      background: 'rgba(255,255,255,0.04)',
+                                      color: '#fff',
+                                    }}
+                                  >
+                                    <RotateCcw className="size-3" />
+                                    Replay from here
+                                  </button>
+                                </div>
+                              ))}
                             </div>
                           )}
                         </div>
@@ -2966,6 +3272,54 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
           </div>
         </div>
       )}
+      {/* ── Delete Chat Confirm Dialog ───────────────────────────────── */}
+      {pendingDeleteChatId && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          style={{ background: 'rgba(0,0,0,0.65)', backdropFilter: 'blur(8px)' }}
+          onClick={() => setPendingDeleteChatId(null)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Confirm chat deletion"
+            className="w-full max-w-sm rounded-xl p-4"
+            style={{
+              border: '1px solid var(--prism-border-card)',
+              background: 'var(--prism-board)',
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 className="text-sm font-semibold text-white">Delete chat session?</h3>
+            <p className="mt-2 text-xs leading-relaxed" style={{ color: 'var(--prism-muted)' }}>
+              This will permanently remove this chat and all its messages. This action cannot be undone.
+            </p>
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setPendingDeleteChatId(null)}
+                className="h-9 rounded-lg px-3 text-xs font-semibold transition-colors cursor-pointer"
+                style={{
+                  border: '1px solid var(--prism-border-card)',
+                  background: 'var(--prism-card)',
+                  color: 'var(--prism-muted)',
+                }}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={confirmDeleteChatSession}
+                className="h-9 rounded-lg px-3 text-xs font-semibold transition-colors cursor-pointer"
+                style={{ background: 'rgba(248,113,113,0.16)', color: '#fca5a5', border: '1px solid rgba(248,113,113,0.3)' }}
+              >
+                Delete Chat
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* ── BYOK API Key Manager Dialog ── */}
       <ByokModal
         isOpen={showByokModal}

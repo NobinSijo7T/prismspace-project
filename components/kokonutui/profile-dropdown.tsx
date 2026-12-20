@@ -84,8 +84,9 @@ export default function ProfileDropdown({
           render={
             <button
               type="button"
-              className="prism-btn flex h-12 min-w-0 items-center gap-3 px-2.5 pr-3 text-white shadow-sm focus:outline-none"
+              className="prism-btn flex h-12 min-w-0 items-center gap-3 px-2.5 pr-3 text-white shadow-sm cursor-pointer"
               title="Profile"
+              aria-label="Open profile menu"
             />
           }
         >
@@ -109,6 +110,7 @@ export default function ProfileDropdown({
           align="end"
           side="top"
           sideOffset={10}
+          data-translucent="true"
           className="w-60 rounded-[10px] p-2 text-white shadow-xl"
           style={{
             background: '#090c12',

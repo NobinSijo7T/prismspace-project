@@ -80,6 +80,11 @@
     border-color: var(--border);
     outline-color: oklch(from var(--ring) l c h / 50%);
   }
+
+  :where(a, button, input, select, textarea, [tabindex]):focus-visible {
+    outline: 2px solid var(--prism-primary);
+    outline-offset: 2px;
+  }
   html {
     @apply overflow-x-hidden w-full h-full font-sans;
     scrollbar-width: none;
@@ -236,13 +241,14 @@
 
   .cutout-text {
     font-family: 'Space Grotesk', sans-serif;
-    font-size: clamp(2.5rem, 5vw, 4rem);
+    font-size: clamp(1.75rem, 4.4vw, 3.5rem);
     font-weight: 900;
-    line-height: 0.92;
+    line-height: 0.96;
     /* Tighter tracking at large sizes — glyphs read too far apart as they scale up */
     letter-spacing: clamp(-0.05em, -0.01em + -0.01 * ((100vw - 320px) / 1280), -0.065em);
     color: var(--prism-primary);
     text-transform: lowercase;
+    font-optical-sizing: auto;
   }
 
   /* Editorial Monospace Badge */
@@ -549,6 +555,11 @@
     animation: none;
   }
 
+  .animate-cosmic-spin,
+  .animate-cosmic-spin-slow {
+    animation: none !important;
+  }
+
   /* Replace slide/spring transitions with opacity cross-fades — vestibular-safe */
   /* Do NOT blanket-kill all transitions; color + opacity changes aid comprehension */
   [data-motion-sensitive] {
@@ -563,10 +574,28 @@
   .obsidian-glass,
   .hud-capsule,
   .glass,
-  .glass-dark {
+  .glass-dark,
+  [data-translucent] {
     backdrop-filter: none !important;
     -webkit-backdrop-filter: none !important;
     background: #090c12 !important;
+  }
+}
+
+/* Increase contrast for users who prefer more contrast */
+@media (prefers-contrast: more) {
+  :root {
+    --prism-border-card: rgba(255, 255, 255, 0.28);
+    --prism-border-inner: rgba(255, 255, 255, 0.28);
+    --prism-muted: #cbd5e1;
+  }
+  .obsidian-glass,
+  .hud-capsule,
+  .glass,
+  .glass-dark,
+  .architecture-board,
+  .prism-btn {
+    border-color: rgba(255, 255, 255, 0.35) !important;
   }
 }
 

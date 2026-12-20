@@ -87,9 +87,9 @@ function formatDuration(totalSeconds: number): string {
 // reverses from wherever it is rather than snapping to the start position).
 const islandTransition = {
   type: 'spring' as const,
-  stiffness: 400,
-  damping: 30,
-  mass: 0.6,
+  stiffness: 380,
+  damping: 24,
+  mass: 0.65,
 };
 
 export function DynamicIsland() {
@@ -232,7 +232,7 @@ export function DynamicIsland() {
   const islandWidth = showEvent ? 340 : isExpanded ? (isPomodoroActive ? 370 : 300) : isPomodoroActive ? 224 : 130;
   const islandHeight = isExpanded ? 72 : 34;
 
-  // CSS opacity crossfade — no mount/unmount, no AnimatePresence
+  // Smooth opacity crossfade — no mount/unmount, no delay flicker
   const collapsedStyle: React.CSSProperties = {
     position: 'absolute',
     inset: 0,
@@ -241,7 +241,7 @@ export function DynamicIsland() {
     justifyContent: 'center',
     gap: '8px',
     opacity: isExpanded ? 0 : 1,
-    transition: 'opacity 0.15s ease',
+    transition: 'opacity 0.18s cubic-bezier(0.16, 1, 0.3, 1)',
     pointerEvents: 'none',
   };
 
@@ -253,7 +253,7 @@ export function DynamicIsland() {
     justifyContent: 'space-between',
     padding: '0 18px',
     opacity: isExpanded ? 1 : 0,
-    transition: 'opacity 0.18s ease 0.06s',
+    transition: 'opacity 0.2s cubic-bezier(0.16, 1, 0.3, 1)',
     pointerEvents: 'none',
   };
 

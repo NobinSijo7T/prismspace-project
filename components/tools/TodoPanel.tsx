@@ -395,16 +395,18 @@ export function TodoPanel({ onClose }: TodoPanelProps) {
 
           {/* Close button */}
           <button
+            type="button"
             onClick={onClose}
             title="Close to-do list"
+            aria-label="Close to-do list"
             className="todo-btn"
             style={{
-              width: 34,
-              height: 34,
+              width: 36,
+              height: 36,
               borderRadius: 8,
               background: 'rgba(255, 255, 255, 0.03)',
               border: '1px solid rgba(255, 255, 255, 0.08)',
-              color: 'rgba(255, 255, 255, 0.4)',
+              color: '#94a3b8',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
@@ -667,6 +669,7 @@ export function TodoPanel({ onClose }: TodoPanelProps) {
                     <input
                       type="checkbox"
                       checked={todo.completed}
+                      aria-label={`Mark "${todo.text}" as ${todo.completed ? 'incomplete' : 'complete'}`}
                       onChange={() => handleToggleTodo(todo.id, todo.completed)}
                       className="todo-checkbox"
                     />
@@ -708,15 +711,18 @@ export function TodoPanel({ onClose }: TodoPanelProps) {
 
                     {/* Delete button */}
                     <button
+                      type="button"
                       onClick={() => handleDeleteTodo(todo.id, todo.priority, todo.completed)}
+                      aria-label={`Delete task "${todo.text}"`}
+                      title="Delete task"
                       className="todo-btn"
                       style={{
-                        width: 28,
-                        height: 28,
+                        width: 32,
+                        height: 32,
                         borderRadius: 7,
                         background: 'rgba(255, 255, 255, 0.02)',
                         border: '1px solid rgba(255, 255, 255, 0.06)',
-                        color: 'rgba(255, 255, 255, 0.3)',
+                        color: '#94a3b8',
                         display: 'flex',
                         alignItems: 'center',
                         justifyContent: 'center',

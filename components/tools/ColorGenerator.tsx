@@ -339,9 +339,11 @@ export function ColorGenerator({ onClose }: ColorGeneratorProps) {
         <div className="flex items-center gap-2">
           {/* Close Button */}
           <button
+            type="button"
             onClick={onClose}
-            aria-label="Close"
-            className="w-8 h-8 flex items-center justify-center rounded-lg bg-white/[0.03] border border-white/10 text-white/60 hover:text-white hover:border-rose-500/40 hover:bg-rose-500/15 transition-all duration-200"
+            aria-label="Close Color Generator"
+            title="Close"
+            className="w-9 h-9 flex items-center justify-center rounded-lg bg-white/[0.03] border border-white/10 text-slate-300 hover:text-white hover:border-rose-500/40 hover:bg-rose-500/15 transition-all duration-200 active:scale-95 cursor-pointer"
           >
             <X size={15} />
           </button>

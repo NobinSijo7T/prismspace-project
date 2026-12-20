@@ -40,6 +40,9 @@ export interface SwarmAgent {
   updated_at: string;
   result: string | null;
   approved: boolean | null;
+  resumable?: boolean;
+  graph_node?: string | null;
+  worker_models?: Array<{ model: string; provider: ModelProvider }>;
   pending_approval?: {
     id: string;
     tool: string;
@@ -257,6 +260,46 @@ export async function approveAgent(
   });
   if (!res.ok) throw new Error(`Approval failed: ${res.status}`);
   capturePrismEvent('agent_approval_decided', { approved });
+}
+
+export interface SwarmCheckpoint {
+  checkpoint_id: string;
+  step: number;
+  last_node: string;
+  next: string[];
+  tab_mode?: string | null;
+  has_plan?: boolean;
+  has_out_a?: boolean;
+  has_out_b?: boolean;
+  has_out_c?: boolean;
+  has_final?: boolean;
+  created_at?: string | null;
+}
+
+export async function resumeAgent(
+  id: string,
+  payload?: {
+    checkpoint_id?: string;
+    api_key?: string;
+    worker_models?: Array<{ model: string; provider: ModelProvider; api_key?: string }>;
+  },
+): Promise<SwarmAgent> {
+  const res = await fetch(`${BASE}/agents/${id}/resume`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload ?? {}),
+  });
+  if (!res.ok) throw new Error(`Resume failed: ${res.status}`);
+  const data = (await res.json()) as SwarmAgent;
+  capturePrismEvent('agent_resumed', { time_travel: Boolean(payload?.checkpoint_id) });
+  return data;
+}
+
+export async function listAgentCheckpoints(id: string): Promise<SwarmCheckpoint[]> {
+  const res = await fetch(`${BASE}/agents/${id}/checkpoints`, { cache: 'no-store' });
+  if (!res.ok) return [];
+  const data = (await res.json()) as { checkpoints?: SwarmCheckpoint[] };
+  return data.checkpoints ?? [];
 }
 
 export async function deleteAgent(id: string): Promise<void> {

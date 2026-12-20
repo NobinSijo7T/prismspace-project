@@ -109,7 +109,17 @@ export function ByokModal({ isOpen, onClose, defaultProvider, initialProvider }:
     }
   }, [isOpen, defaultProvider]);
 
-  if (!isOpen) return null;
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, onClose]);
 
   const currentProvider = BYOK_PROVIDERS.find((p) => p.id === activeTab) || BYOK_PROVIDERS[0];
   const configuredCount = Object.keys(keys).filter((k) => Boolean(keys[k]?.trim())).length;
@@ -185,92 +195,109 @@ export function ByokModal({ isOpen, onClose, defaultProvider, initialProvider }:
 
   return (
     <AnimatePresence>
-      <div className="fixed inset-0 z-[10000] flex items-center justify-center p-3 sm:p-4 bg-black/80 backdrop-blur-md">
+      {isOpen && (
         <motion.div
-          initial={{ opacity: 0, scale: 0.95, y: 10 }}
-          animate={{ opacity: 1, scale: 1, y: 0 }}
-          exit={{ opacity: 0, scale: 0.95, y: 10 }}
+          key="byok-backdrop"
+          data-translucent="true"
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
           transition={{ duration: 0.2 }}
-          className="relative flex flex-col w-full max-w-3xl max-h-[90vh] rounded-2xl overflow-hidden border shadow-2xl"
-          style={{
-            background: '#090c12',
-            borderColor: 'rgba(255, 255, 255, 0.1)',
-            boxShadow: '0 25px 80px rgba(0,0,0,0.9), 0 0 0 1px rgba(0, 223, 129, 0.15)',
-          }}
-          onClick={(e) => e.stopPropagation()}
+          onClick={onClose}
+          className="fixed inset-0 z-[10000] flex items-center justify-center p-3 sm:p-4 bg-black/80 backdrop-blur-md"
         >
-          {/* Header */}
-          <div className="flex items-center justify-between px-5 py-4 border-b border-white/[0.08] bg-white/[0.02]">
-            <div className="flex items-center gap-3">
-              <div className="grid size-9 place-items-center rounded-xl bg-[rgba(0,223,129,0.12)] border border-[rgba(0,223,129,0.3)] text-[#00df81]">
-                <KeyRound className="size-4" />
-              </div>
-              <div>
-                <div className="flex items-center gap-2">
-                  <h3 className="text-base font-bold text-white tracking-tight">API Keys & BYOK Manager</h3>
-                  <span className="rounded-full px-2 py-0.5 text-[10px] font-mono font-semibold bg-[rgba(0,223,129,0.1)] text-[#00df81] border border-[rgba(0,223,129,0.25)]">
-                    {configuredCount}/{BYOK_PROVIDERS.length} Active
-                  </span>
+          <motion.div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="byok-modal-title"
+            data-motion-sensitive="true"
+            initial={{ opacity: 0, scale: 0.92, y: 18 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{ opacity: 0, scale: 0.95, y: 12, transition: { duration: 0.16, ease: [0.32, 0, 0.67, 0] } }}
+            transition={{ type: 'spring', stiffness: 340, damping: 24, mass: 0.8 }}
+            className="relative flex flex-col w-full max-w-3xl max-h-[90vh] rounded-2xl overflow-hidden border shadow-2xl"
+            style={{
+              background: '#090c12',
+              borderColor: 'rgba(255, 255, 255, 0.1)',
+              boxShadow: '0 25px 80px rgba(0,0,0,0.9), 0 0 0 1px rgba(0, 223, 129, 0.15)',
+              willChange: 'transform, opacity',
+              backfaceVisibility: 'hidden',
+            }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Header */}
+            <div className="flex items-center justify-between px-4 sm:px-5 py-4 border-b border-white/[0.08] bg-white/[0.02]">
+              <div className="flex items-center gap-3">
+                <div className="grid size-9 place-items-center rounded-xl bg-[rgba(0,223,129,0.12)] border border-[rgba(0,223,129,0.3)] text-[#00df81]">
+                  <KeyRound className="size-4" />
                 </div>
-                <p className="text-xs text-white/50">Bring Your Own Key for all major AI providers and their models</p>
+                <div>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <h3 id="byok-modal-title" className="text-base font-bold text-white tracking-tight">API Keys &amp; BYOK Manager</h3>
+                    <span className="rounded-full px-2 py-0.5 text-[10px] font-mono font-semibold bg-[rgba(0,223,129,0.1)] text-[#00df81] border border-[rgba(0,223,129,0.25)]">
+                      {configuredCount}/{BYOK_PROVIDERS.length} Active
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-400">Bring Your Own Key for all major AI providers and their models</p>
+                </div>
               </div>
+
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="Close BYOK Manager"
+                className="grid size-9 place-items-center rounded-lg text-slate-400 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
+              >
+                <X className="size-4" />
+              </button>
             </div>
 
-            <button
-              type="button"
-              onClick={onClose}
-              className="grid size-8 place-items-center rounded-lg text-white/50 hover:text-white hover:bg-white/10 transition-colors"
-            >
-              <X className="size-4" />
-            </button>
-          </div>
-
-          {/* Privacy & Storage Banner */}
-          <div className="flex items-center gap-2.5 px-5 py-2.5 bg-black/40 border-b border-white/[0.06] text-xs text-white/60">
-            <ShieldCheck className="size-3.5 text-[#00df81] flex-shrink-0" />
-            <span>
-              Your keys are stored securely in your browser&apos;s local storage and passed directly for autonomous agent runs.
-            </span>
-          </div>
-
-          {/* Body Content */}
-          <div className="flex flex-1 min-h-0 divide-x divide-white/[0.08] overflow-hidden">
-            {/* Left: Provider Tabs List */}
-            <div className="w-56 flex-shrink-0 p-3 space-y-1 overflow-y-auto bg-black/20">
-              <span className="block px-2 py-1 text-[10px] font-mono uppercase text-white/40 font-bold tracking-wider">
-                Providers ({BYOK_PROVIDERS.length})
+            {/* Privacy & Storage Banner */}
+            <div className="flex items-center gap-2.5 px-4 sm:px-5 py-2.5 bg-black/40 border-b border-white/[0.06] text-xs text-slate-300">
+              <ShieldCheck className="size-3.5 text-[#00df81] flex-shrink-0" />
+              <span>
+                Your keys are stored securely in your browser&apos;s local storage and passed directly for autonomous agent runs.
               </span>
-              {BYOK_PROVIDERS.map((provider) => {
-                const isSelected = activeTab === provider.id;
-                const isConfigured = Boolean(keys[provider.id]?.trim());
-
-                return (
-                  <button
-                    key={provider.id}
-                    type="button"
-                    onClick={() => setActiveTab(provider.id)}
-                    className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-left text-xs font-mono transition-all outline-none ${
-                      isSelected
-                        ? 'bg-[rgba(0,223,129,0.12)] border border-[rgba(0,223,129,0.35)] text-white shadow-sm'
-                        : 'text-white/70 hover:bg-white/[0.04] hover:text-white border border-transparent'
-                    }`}
-                  >
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      {getProviderIcon(provider.id)}
-                      <span className="font-semibold truncate">{provider.name}</span>
-                    </div>
-
-                    {isConfigured ? (
-                      <span className="size-2 rounded-full bg-[#00df81] shadow-[0_0_8px_#00df81]" title="Key Configured" />
-                    ) : provider.id === 'nvidia' ? (
-                      <span className="text-[9px] font-mono text-white/40">Shared</span>
-                    ) : (
-                      <span className="size-1.5 rounded-full bg-white/20" title="Not Configured" />
-                    )}
-                  </button>
-                );
-              })}
             </div>
+
+            {/* Body Content */}
+            <div className="flex flex-col md:flex-row flex-1 min-h-0 md:divide-x divide-y md:divide-y-0 divide-white/[0.08] overflow-hidden">
+              {/* Left: Provider Tabs List (horizontal strip on mobile, sidebar on desktop) */}
+              <div className="w-full md:w-56 flex-shrink-0 p-2.5 md:p-3 flex md:flex-col gap-1.5 md:gap-1 overflow-x-auto md:overflow-y-auto bg-black/20">
+                <span className="hidden md:block px-2 py-1 text-[10px] font-mono uppercase text-slate-400 font-bold tracking-wider">
+                  Providers ({BYOK_PROVIDERS.length})
+                </span>
+                {BYOK_PROVIDERS.map((provider) => {
+                  const isSelected = activeTab === provider.id;
+                  const isConfigured = Boolean(keys[provider.id]?.trim());
+
+                  return (
+                    <button
+                      key={provider.id}
+                      type="button"
+                      onClick={() => setActiveTab(provider.id)}
+                      className={`shrink-0 md:w-full flex items-center justify-between gap-2 px-3 py-2 md:py-2.5 rounded-xl text-left text-xs font-mono transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00df81] ${
+                        isSelected
+                          ? 'bg-[rgba(0,223,129,0.12)] border border-[rgba(0,223,129,0.35)] text-white shadow-sm'
+                          : 'text-slate-300 hover:bg-white/[0.04] hover:text-white border border-transparent'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        {getProviderIcon(provider.id)}
+                        <span className="font-semibold truncate">{provider.name}</span>
+                      </div>
+
+                      {isConfigured ? (
+                        <span className="size-2 rounded-full bg-[#00df81] shadow-[0_0_8px_#00df81] shrink-0" title="Key Configured" />
+                      ) : provider.id === 'nvidia' ? (
+                        <span className="text-[9px] font-mono text-slate-400 hidden md:inline">Shared</span>
+                      ) : (
+                        <span className="size-1.5 rounded-full bg-white/25 shrink-0" title="Not Configured" />
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
 
             {/* Right: Active Provider Configuration & Models */}
             <div className="flex-1 flex flex-col min-h-0 overflow-y-auto p-5">
@@ -325,7 +352,8 @@ export function ByokModal({ isOpen, onClose, defaultProvider, initialProvider }:
                   <button
                     type="button"
                     onClick={() => toggleVisibility(currentProvider.id)}
-                    className="absolute right-3 text-white/40 hover:text-white transition-colors"
+                    aria-label={visibleKeys[currentProvider.id] ? 'Hide API key' : 'Show API key'}
+                    className="absolute right-3 text-slate-400 hover:text-white transition-colors cursor-pointer"
                   >
                     {visibleKeys[currentProvider.id] ? (
                       <EyeOff className="size-4" />
@@ -472,19 +500,20 @@ export function ByokModal({ isOpen, onClose, defaultProvider, initialProvider }:
             </div>
           </div>
 
-          {/* Footer */}
-          <div className="flex items-center justify-between px-5 py-3 border-t border-white/[0.08] bg-black/40 text-xs text-white/40">
-            <span className="font-mono text-[11px]">All keys remain locally on this machine</span>
-            <button
-              type="button"
-              onClick={onClose}
-              className="px-4 py-1.5 rounded-lg font-mono font-semibold text-white/80 hover:text-white hover:bg-white/10 transition-colors"
-            >
-              Done
-            </button>
-          </div>
+            {/* Footer */}
+            <div className="flex items-center justify-between px-5 py-3 border-t border-white/[0.08] bg-black/40 text-xs text-slate-400">
+              <span className="font-mono text-[11px]">All keys remain locally on this machine</span>
+              <button
+                type="button"
+                onClick={onClose}
+                className="px-4 py-1.5 rounded-lg font-mono font-semibold text-white/90 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
+              >
+                Done
+              </button>
+            </div>
+          </motion.div>
         </motion.div>
-      </div>
+      )}
     </AnimatePresence>
   );
 }

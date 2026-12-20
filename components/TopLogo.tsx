@@ -17,8 +17,9 @@ export function TopLogo() {
     >
       <a
         href="/"
-        className="flex items-center group cursor-pointer focus:outline-none"
+        className="flex items-center group cursor-pointer rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00df81]"
         title="PrismSpace"
+        aria-label="PrismSpace Home"
       >
         <Image
           src="/Logo/new_logo_wide.png"

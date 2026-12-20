@@ -24,7 +24,7 @@ const MODES = [
 
 type ModeId = (typeof MODES)[number]['id'];
 
-export function PomodoroTimer({ onClose: _onClose }: PomodoroTimerProps) {
+export function PomodoroTimer({ onClose }: PomodoroTimerProps) {
   const [savedTimer] = useState(() => loadPomodoroState());
   const savedModeId = savedTimer?.modeId && MODES.some((mode) => mode.id === savedTimer.modeId)
     ? savedTimer.modeId
@@ -137,6 +137,19 @@ export function PomodoroTimer({ onClose: _onClose }: PomodoroTimerProps) {
     setShowSettings(false);
   };
 
+  useEffect(() => {
+    if (!showSettings) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setShowSettings(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown, true);
+    return () => window.removeEventListener('keydown', handleKeyDown, true);
+  }, [showSettings]);
+
   const minutes    = Math.floor(count / 60);
   const seconds    = count % 60;
   const progress   = totalSeconds > 0 ? count / totalSeconds : 1;
@@ -209,23 +222,33 @@ export function PomodoroTimer({ onClose: _onClose }: PomodoroTimerProps) {
         }
 
         .pt-close-btn {
-          width: 28px;
-          height: 28px;
+          width: 34px;
+          height: 34px;
           display: flex;
           align-items: center;
           justify-content: center;
-          border-radius: 7px;
-          border: 1px solid rgba(255,255,255,0.07);
+          border-radius: 8px;
+          border: 1px solid rgba(255,255,255,0.08);
           background: rgba(255,255,255,0.03);
-          color: #64748b;
+          color: #94a3b8;
           cursor: pointer;
-          transition: all 0.15s;
+          transition: background-color 0.15s, border-color 0.15s, color 0.15s, transform 0.1s;
+        }
+
+        .pt-close-btn:active {
+          transform: scale(0.95);
         }
 
         .pt-close-btn:hover {
           background: rgba(244,63,94,0.12);
           border-color: rgba(244,63,94,0.3);
           color: #f43f5e;
+        }
+
+        .pt-settings-btn:hover {
+          background: rgba(0,223,129,0.12);
+          border-color: rgba(0,223,129,0.3);
+          color: #00df81;
         }
 
 
@@ -259,11 +282,12 @@ export function PomodoroTimer({ onClose: _onClose }: PomodoroTimerProps) {
 
         .pt-digits {
           font-family: 'Space Grotesk', sans-serif;
-          font-size: 68px;
+          font-size: clamp(48px, 12vw, 68px);
           font-weight: 900;
           letter-spacing: -0.05em;
           line-height: 1;
           color: #ffffff;
+          font-variant-numeric: tabular-nums;
           user-select: none;
         }
 
@@ -388,7 +412,7 @@ export function PomodoroTimer({ onClose: _onClose }: PomodoroTimerProps) {
           font-weight: 600;
           text-transform: uppercase;
           letter-spacing: 0.08em;
-          color: #475569;
+          color: #94a3b8;
         }
 
         .pt-telem-divider {
@@ -566,9 +590,26 @@ export function PomodoroTimer({ onClose: _onClose }: PomodoroTimerProps) {
           </div>
           <span className="pt-kicker">{currentMode.kicker}</span>
         </div>
-        <button className="pt-close-btn" onClick={() => setShowSettings(true)} title="Settings">
-          <Settings2 size={13} />
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            className="pt-close-btn pt-settings-btn"
+            onClick={openSettings}
+            title="Timer settings"
+            aria-label="Timer settings"
+          >
+            <Settings2 size={14} />
+          </button>
+          <button
+            type="button"
+            className="pt-close-btn"
+            onClick={onClose}
+            title="Close Pomodoro Timer"
+            aria-label="Close Pomodoro Timer"
+          >
+            <X size={14} />
+          </button>
+        </div>
       </div>
 
       {/* Ambient glow */}

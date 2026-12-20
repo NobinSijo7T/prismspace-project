@@ -19,8 +19,10 @@ import {
   STATUS_COLORS,
   isTerminal,
   approveAgent,
+  resumeAgent,
   deleteAgent,
 } from '@/lib/agent-swarm-client';
+import { getStoredApiKey } from '@/lib/byok-storage';
 
 import { AgentOrb } from '@/components/AgentOrb';
 import ShaderRevealTransition from '@/components/ui/smoothui/shader-reveal-transition';
@@ -70,7 +72,26 @@ function StatusPulse({ status }: { status: AgentStatus }) {
 
 export function AgentCard({ agent, isSelected, onSelect, onRefresh }: AgentCardProps) {
   const [approving, setApproving] = useState(false);
+  const [resuming, setResuming] = useState(false);
   const [deleting, setDeleting] = useState(false);
+
+  const handleResume = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    setResuming(true);
+    try {
+      const apiKey = getStoredApiKey(agent.provider) ?? undefined;
+      const workerModels = agent.worker_models?.map((wm) => ({
+        model: wm.model,
+        provider: wm.provider,
+        api_key: getStoredApiKey(wm.provider) ?? undefined,
+      }));
+      await resumeAgent(agent.id, { api_key: apiKey, worker_models: workerModels });
+      onSelect();
+      onRefresh();
+    } finally {
+      setResuming(false);
+    }
+  };
 
   const handleApprove = async (approved: boolean, e: React.MouseEvent) => {
     e.stopPropagation();
@@ -123,10 +144,9 @@ export function AgentCard({ agent, isSelected, onSelect, onRefresh }: AgentCardP
           isSelected ? 'highlighted' : ''
         }`}
         style={{
-          borderLeft: isSelected ? `3px solid ${statusColor}` : undefined,
           background: isSelected ? 'var(--prism-card-active)' : 'var(--prism-card)',
-          borderColor: isSelected ? 'var(--prism-border-active)' : 'var(--prism-border-card)',
-          boxShadow: isSelected ? '0 0 20px rgba(0, 223, 129, 0.12), inset 0 0 12px rgba(0, 223, 129, 0.04)' : undefined,
+          borderColor: isSelected ? statusColor : 'var(--prism-border-card)',
+          boxShadow: isSelected ? `0 0 20px rgba(0, 223, 129, 0.14), inset 0 0 12px rgba(0, 223, 129, 0.05)` : undefined,
         }}
       >
         {/* Header row */}
@@ -168,6 +188,17 @@ export function AgentCard({ agent, isSelected, onSelect, onRefresh }: AgentCardP
           >
             {statusIcon} {statusLabel}
           </span>
+          {(agent.status === 'failed' || agent.status === 'cancelled' || (agent.resumable && !isRunning && agent.status !== 'awaiting_approval')) && (
+            <button
+              type="button"
+              onClick={handleResume}
+              disabled={resuming}
+              className="ml-2 px-2 py-0.5 rounded-md text-[10px] font-mono font-semibold bg-[#00df81]/15 text-[#00df81] border border-[#00df81]/35 hover:bg-[#00df81]/25 transition-colors disabled:opacity-50"
+              title="Resume from last saved LangGraph checkpoint"
+            >
+              {resuming ? 'Resuming...' : '↻ Resume'}
+            </button>
+          )}
           <span className="text-white/30 text-[11px] ml-auto font-mono">
             {agent.provider}/{agent.model}
           </span>

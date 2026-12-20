@@ -4,6 +4,7 @@ import type { ReactNode } from 'react';
 import { useEffect } from 'react';
 import posthog from 'posthog-js';
 import { PostHogProvider as PHProvider } from '@posthog/react';
+import { MotionConfig } from 'motion/react';
 
 let initialized = false;
 
@@ -25,5 +26,9 @@ export function PostHogProvider({ children }: { children: ReactNode }) {
     });
   }, []);
 
-  return <PHProvider client={posthog}>{children}</PHProvider>;
+  return (
+    <MotionConfig reducedMotion="user">
+      <PHProvider client={posthog}>{children}</PHProvider>
+    </MotionConfig>
+  );
 }

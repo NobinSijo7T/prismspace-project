@@ -483,13 +483,13 @@ export function SearchBar({ onAgentSubmit }: SearchBarProps) {
               type="button"
               onClick={() => handleModeToggle(id)}
               title={id === 'agent' ? 'Run query through Agent Swarm' : 'Search the web'}
-              className="relative z-10 flex items-center gap-2 px-5 py-1.5 rounded-[8px] text-[12px] font-mono font-[700] tracking-[0.02em] transition-colors duration-150 outline-none cursor-pointer"
+              className="relative z-10 flex items-center gap-2 px-5 py-1.5 rounded-[8px] text-[12px] font-mono font-[700] tracking-[0.02em] transition-colors duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00df81] cursor-pointer"
               style={{
                 color: isActive
                   ? id === 'agent'
                     ? '#00df81'
                     : '#ffffff'
-                  : 'rgba(255, 255, 255, 0.45)',
+                  : 'rgba(255, 255, 255, 0.65)',
               }}
             >
               {isActive && (
@@ -554,13 +554,14 @@ export function SearchBar({ onAgentSubmit }: SearchBarProps) {
               <button
                 onClick={handleToggleDropdown}
                 title={`Search engine: ${activeEngine.name} (Click or press 1-6 to change)`}
-                className="flex items-center gap-2 px-4 py-3.5 rounded-l-[18px] transition-all duration-150 outline-none group cursor-pointer"
+                className="flex items-center gap-2 px-4 py-3.5 rounded-l-[18px] transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00df81] group cursor-pointer"
                 style={{
                   borderRight: '1px solid rgba(255, 255, 255, 0.06)',
                   background: dropdownOpen ? 'rgba(0, 223, 129, 0.08)' : 'transparent',
                 }}
                 aria-expanded={dropdownOpen}
                 aria-haspopup="listbox"
+                aria-label={`Select search engine (${activeEngine.name})`}
                 id="engine-selector-btn"
               >
                 <div className="relative flex items-center justify-center">
@@ -589,6 +590,7 @@ export function SearchBar({ onAgentSubmit }: SearchBarProps) {
                   <motion.div
                     role="listbox"
                     aria-labelledby="engine-selector-btn"
+                    data-translucent="true"
                     className="absolute z-[9999] rounded-[14px] overflow-hidden select-none"
                     style={{
                       background: 'rgba(9, 12, 18, 0.96)',
@@ -596,7 +598,7 @@ export function SearchBar({ onAgentSubmit }: SearchBarProps) {
                       WebkitBackdropFilter: 'blur(20px)',
                       border: '1px solid rgba(255, 255, 255, 0.1)',
                       boxShadow: '0 24px 60px rgba(0, 0, 0, 0.8), 0 0 24px rgba(0, 223, 129, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.08)',
-                      width: '340px',
+                      width: 'min(340px, calc(100vw - 32px))',
                       ...(engineDropdownPlacement === 'top'
                         ? { bottom: 'calc(100% + 8px)', top: 'auto', transformOrigin: 'bottom left' }
                         : { top: 'calc(100% + 8px)', bottom: 'auto', transformOrigin: 'top left' }),
@@ -617,7 +619,7 @@ export function SearchBar({ onAgentSubmit }: SearchBarProps) {
                       y: engineDropdownPlacement === 'top' ? 8 : -8,
                       scale: 0.96,
                     }}
-                    transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
+                    transition={{ type: 'spring', stiffness: 420, damping: 32 }}
                   >
                     {/* 2-Column Grid */}
                     <div className="grid grid-cols-2 gap-1.5 p-2">
@@ -629,7 +631,7 @@ export function SearchBar({ onAgentSubmit }: SearchBarProps) {
                             role="option"
                             aria-selected={isSelected}
                             onClick={() => handleEngineSelect(eng.id)}
-                            className="group relative flex items-center justify-between p-2 rounded-[9px] text-left transition-all duration-150 outline-none cursor-pointer"
+                            className="group relative flex items-center justify-between p-2 rounded-[9px] text-left transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00df81] cursor-pointer"
                             style={{
                               background: isSelected
                                 ? 'rgba(0, 223, 129, 0.1)'
@@ -748,13 +750,14 @@ export function SearchBar({ onAgentSubmit }: SearchBarProps) {
                 type="button"
                 onClick={handleToggleModelDropdown}
                 title={`Swarm Model: ${activeModelSpec.name} (${activeProviderConfig.name}). Click to change.`}
-                className="flex items-center gap-2 px-3 sm:px-3.5 py-3 rounded-l-[18px] transition-all duration-150 outline-none group cursor-pointer select-none"
+                className="flex items-center gap-2 px-3 sm:px-3.5 py-3 rounded-l-[18px] transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00df81] group cursor-pointer select-none"
                 style={{
                   borderRight: '1px solid rgba(0, 223, 129, 0.2)',
                   background: modelDropdownOpen ? 'rgba(0, 223, 129, 0.1)' : 'transparent',
                 }}
                 aria-expanded={modelDropdownOpen}
                 aria-haspopup="listbox"
+                aria-label={`Select swarm model (${shortenModelName(activeModelSpec.name)})`}
               >
                 <div className="relative flex items-center justify-center flex-shrink-0">
                   <AgentOrb size="22px" provider={activeModelSpec.provider} />
@@ -811,6 +814,7 @@ export function SearchBar({ onAgentSubmit }: SearchBarProps) {
                   <motion.div
                     role="listbox"
                     aria-labelledby="swarm-model-selector-btn"
+                    data-translucent="true"
                     className="absolute z-[9999] rounded-[14px] overflow-hidden select-none flex flex-col"
                     style={{
                       background: 'rgba(9, 12, 18, 0.97)',
@@ -819,8 +823,7 @@ export function SearchBar({ onAgentSubmit }: SearchBarProps) {
                       border: '1px solid rgba(0, 223, 129, 0.22)',
                       boxShadow:
                         '0 24px 60px rgba(0, 0, 0, 0.85), 0 0 24px rgba(0, 223, 129, 0.1), inset 0 1px 0 rgba(255, 255, 255, 0.08)',
-                      width: '320px',
-                      maxWidth: 'calc(100vw - 32px)',
+                      width: 'min(320px, calc(100vw - 32px))',
                       maxHeight: 'min(310px, calc(100vh - 120px))',
                       ...(modelDropdownPlacement === 'top'
                         ? { bottom: 'calc(100% + 8px)', top: 'auto', transformOrigin: 'bottom left' }
@@ -838,7 +841,7 @@ export function SearchBar({ onAgentSubmit }: SearchBarProps) {
                       y: modelDropdownPlacement === 'top' ? 8 : -8,
                       scale: 0.96,
                     }}
-                    transition={{ duration: 0.15, ease: 'easeOut' }}
+                    transition={{ type: 'spring', stiffness: 420, damping: 32 }}
                   >
                     {/* Header */}
                     <div className="px-3 py-1.5 border-b border-white/[0.08] flex items-center justify-between gap-2 bg-black/40 flex-shrink-0">
@@ -1030,12 +1033,13 @@ export function SearchBar({ onAgentSubmit }: SearchBarProps) {
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           onKeyDown={handleKeyDown}
+          aria-label={mode === 'search' ? `Search with ${activeEngine.name}` : 'Ask Agent Swarm'}
           placeholder={
             mode === 'search'
               ? `Search with ${activeEngine.name}…`
               : `Ask the swarm with ${shortenModelName(activeModelSpec.name)}…`
           }
-          className="flex-1 bg-transparent px-4 py-3.5 text-[14px] text-white outline-none font-mono font-[500] tracking-normal"
+          className="flex-1 bg-transparent px-4 py-3.5 text-[14px] text-white focus-visible:outline-none font-mono font-[500] tracking-normal"
           style={{
             minWidth: 0,
             color: '#ffffff',
@@ -1045,18 +1049,19 @@ export function SearchBar({ onAgentSubmit }: SearchBarProps) {
         />
         <style jsx>{`
           input::placeholder {
-            color: rgba(148, 163, 184, 0.5);
+            color: rgba(203, 213, 225, 0.55);
             font-family: 'JetBrains Mono', monospace;
           }
         `}</style>
 
         {/* Submit button */}
         <motion.button
+          type="button"
           onClick={handleSubmit}
           disabled={!query.trim()}
           title={mode === 'search' ? 'Search' : 'Send to Agent Swarm'}
           id="search-submit-btn"
-          className="flex items-center justify-center w-12 h-12 m-1 rounded-[10px] flex-shrink-0 transition-all duration-200 outline-none"
+          className="flex items-center justify-center w-12 h-12 m-1 rounded-[10px] flex-shrink-0 transition-all duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00df81]"
           style={{
             background:
               !query.trim()

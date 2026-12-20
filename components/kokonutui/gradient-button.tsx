@@ -214,10 +214,10 @@ export const GradientButton = React.forwardRef<HTMLButtonElement, GradientButton
           ) : null}
           <span
             className={cn(
-              "bg-gradient-to-b bg-clip-text font-bold text-sm tracking-wider text-transparent inline-flex items-center gap-2",
-              colors.light.text,
-              colors.dark.text,
-              `dark:drop-shadow-[0_0_10px_${colors.dark.textGlow}]`
+              "font-bold text-sm tracking-wider inline-flex items-center gap-2",
+              variant === "emerald"
+                ? "text-emerald-700 dark:text-[#00df81]"
+                : "text-slate-900 dark:text-white"
             )}
           >
             {children ?? label}

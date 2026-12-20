@@ -607,7 +607,13 @@ export function SQLPlayground({ onClose }: SQLPlaygroundProps) {
           </button>
 
           {/* Close button */}
-          <button className="sql-action-btn sql-action-close" onClick={onClose} title="Close SQL Playground">
+          <button
+            type="button"
+            className="sql-action-btn sql-action-close"
+            onClick={onClose}
+            title="Close SQL Playground"
+            aria-label="Close SQL Playground"
+          >
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
               <line x1="18" y1="6" x2="6" y2="18" />
               <line x1="6" y1="6" x2="18" y2="18" />
@@ -1219,6 +1225,23 @@ export function SQLPlayground({ onClose }: SQLPlaygroundProps) {
           flex: 1;
           min-height: 0;
           overflow: hidden;
+        }
+
+        @media (max-width: 768px) {
+          .sql-header {
+            height: auto;
+            min-height: 48px;
+            flex-wrap: wrap;
+            padding: 8px 12px;
+          }
+          .sql-body {
+            grid-template-columns: 1fr;
+            grid-template-rows: 170px 1fr;
+          }
+          .sql-sidebar {
+            border-right: none;
+            border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+          }
         }
 
         /* ── Sidebar: Schema Explorer ── */
@@ -1891,7 +1914,7 @@ export function SQLPlayground({ onClose }: SQLPlaygroundProps) {
           padding: 8px 12px;
           text-align: right;
           font-size: 10px;
-          color: #475569;
+          color: #94a3b8;
           border-bottom: 1px solid rgba(0, 223, 129, 0.25);
           width: 44px;
           user-select: none;
@@ -1913,7 +1936,7 @@ export function SQLPlayground({ onClose }: SQLPlaygroundProps) {
 
         .sql-th-idx {
           font-size: 9px;
-          color: #475569;
+          color: #94a3b8;
           font-weight: 400;
           margin-left: 6px;
         }
@@ -1921,7 +1944,7 @@ export function SQLPlayground({ onClose }: SQLPlaygroundProps) {
         .sql-td-index {
           padding: 6px 12px;
           text-align: right;
-          color: #475569;
+          color: #94a3b8;
           font-size: 10.5px;
           border-bottom: 1px solid rgba(255, 255, 255, 0.03);
           border-right: 1px solid rgba(255, 255, 255, 0.03);

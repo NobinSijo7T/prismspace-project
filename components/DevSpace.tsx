@@ -143,9 +143,7 @@ export function DevSpace({ onToolAction }: DevSpaceProps) {
   }, []);
 
   const handleCardClick = (tool: Tool) => {
-    if (tool.href) {
-      window.open(tool.href, '_blank');
-    } else if (tool.action && onToolAction) {
+    if (tool.action && onToolAction) {
       onToolAction(tool.action);
     }
   };
@@ -153,7 +151,10 @@ export function DevSpace({ onToolAction }: DevSpaceProps) {
   const alpha = opacity / 100;
 
   return (
-    <div className="min-h-screen py-[60px] px-[40px] flex flex-col items-center justify-start relative z-[2] transition-all duration-300"
+    <section
+      id="dev-space"
+      aria-label="Dev Space Tools"
+      className="min-h-screen py-12 px-4 sm:py-[60px] sm:px-[40px] flex flex-col items-center justify-start relative z-[2] transition-colors duration-300"
       style={{
         background: `linear-gradient(180deg, rgba(9, 12, 18, ${0.85 * alpha}) 0%, rgba(9, 12, 18, ${0.95 * alpha}) 50%, rgba(9, 12, 18, ${0.85 * alpha}) 100%)`,
         backdropFilter: alpha < 0.99 ? `blur(${Math.round(12 * alpha)}px)` : undefined,
@@ -164,13 +165,13 @@ export function DevSpace({ onToolAction }: DevSpaceProps) {
       {/* Section header with cutout box */}
       <motion.div
         className="mb-[30px] text-center flex-shrink-0 flex flex-col items-center gap-3"
-        initial={{ opacity: 0, y: -20 }}
+        initial={{ opacity: 0, y: -16 }}
         whileInView={{ opacity: 1, y: 0 }}
         viewport={{ once: true }}
-        transition={{ duration: 0.6, ease: [0.16, 1, 0.3, 1] }}
+        transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
       >
         <div className="cutout-box">
-          <h2 className="cutout-text text-[2.5rem]">
+          <h2 className="cutout-text !text-[clamp(1.75rem,3.5vw,2.5rem)]">
             dev space.
           </h2>
         </div>
@@ -178,11 +179,11 @@ export function DevSpace({ onToolAction }: DevSpaceProps) {
 
       {/* Tool cards grid with staggered entrance */}
       <motion.div
-        className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6 max-w-[1400px] w-full mx-auto flex-1 content-start"
+        className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5 sm:gap-6 max-w-[1400px] w-full mx-auto flex-1 content-start pb-20 sm:pb-8"
         variants={containerVariants}
         initial="hidden"
         whileInView="visible"
-        viewport={{ once: true, margin: "-100px" }}
+        viewport={{ once: true, margin: "-80px" }}
       >
         {tools.map((tool, index) => {
           const card = (
@@ -207,9 +208,13 @@ export function DevSpace({ onToolAction }: DevSpaceProps) {
               variants={cardVariants}
               layout
               whileHover={{ y: -4 }}
-              transition={{ duration: 0.3, ease: [0.16, 1, 0.3, 1] }}
+              transition={{ type: 'spring', stiffness: 320, damping: 28 }}
             >
-              <Link href={tool.href} className="block w-full" aria-label={`Open ${tool.title}`}>
+              <Link
+                href={tool.href}
+                className="block w-full rounded-[20px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00df81]"
+                aria-label={`Open ${tool.title}`}
+              >
                 {card}
               </Link>
             </motion.div>
@@ -218,17 +223,19 @@ export function DevSpace({ onToolAction }: DevSpaceProps) {
               key={index}
               type="button"
               onClick={() => handleCardClick(tool)}
-              className="cursor-pointer w-full flex justify-center border-0 bg-transparent p-0 text-left"
+              aria-label={`Open ${tool.title}`}
+              className="cursor-pointer w-full flex justify-center border-0 bg-transparent p-0 text-left rounded-[20px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00df81]"
               variants={cardVariants}
               layout
               whileHover={{ y: -4 }}
-              transition={{ duration: 0.3, ease: [0.16, 1, 0.3, 1] }}
+              whileTap={{ scale: 0.985 }}
+              transition={{ type: 'spring', stiffness: 320, damping: 28 }}
             >
               {card}
             </motion.button>
           );
         })}
       </motion.div>
-    </div>
+    </section>
   );
 }

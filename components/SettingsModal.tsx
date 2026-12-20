@@ -18,6 +18,8 @@ import ProfileCard from './ProfileCard';
 import { CosmicButton } from '@/components/ui/cosmic-button';
 import { getModernIconSvgDataUri } from '@/components/ui/ModernUserIcon';
 import { generateLanyardTexture } from '@/lib/generateLanyardTexture';
+import { BYOK_PROVIDERS, getAllStoredApiKeys } from '@/lib/byok-storage';
+import { getTodoStats } from '@/lib/indexeddb/todo-db';
 
 const Lanyard = dynamic(() => import('@/components/Lanyard'), {
   ssr: false,
@@ -174,6 +176,19 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
   const [avatar, setAvatar] = useState('modern:cyber');
   const [isEditingUsername, setIsEditingUsername] = useState(false);
   const [tempUsername, setTempUsername] = useState('');
+  const [profileDates, setProfileDates] = useState<{ created: string; updated: string }>({
+    created: '—',
+    updated: '—',
+  });
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [workspaceStats, setWorkspaceStats] = useState({
+    bookmarks: 0,
+    todosPending: 0,
+    todosDone: 0,
+    notes: 0,
+    swarmChats: 0,
+    byokConfigured: 0,
+  });
 
   // Profile card extra fields
   const [cardHandle, setCardHandle] = useState(() => (typeof window !== 'undefined' ? localStorage.getItem('profile_card_handle') || '' : ''));
@@ -282,6 +297,10 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
         if (profile) {
           setUsername(profile.username);
           setAvatar(profile.avatar === '👤' ? 'modern:cyber' : profile.avatar);
+          setProfileDates({
+            created: profile.createdAt ? new Date(profile.createdAt).toLocaleDateString() : '—',
+            updated: profile.updatedAt ? new Date(profile.updatedAt).toLocaleDateString() : '—',
+          });
         } else {
           // Create default profile
           const now = new Date();
@@ -292,11 +311,41 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
             createdAt: now,
             updatedAt: now,
           });
+          setProfileDates({
+            created: now.toLocaleDateString(),
+            updated: now.toLocaleDateString(),
+          });
         }
       } catch (err) {
         console.error('Failed to load profile:', err);
       }
     };
+
+    const loadStats = async () => {
+      try {
+        const [bookmarks, todoStats, swarmChats] = await Promise.all([
+          db.bookmarks.count(),
+          getTodoStats(),
+          db.agent_chat_sessions.count(),
+        ]);
+        const notesRaw = localStorage.getItem('notepadTabs');
+        const notesCount = notesRaw ? (JSON.parse(notesRaw) as unknown[]).length : 1;
+        const storedKeys = getAllStoredApiKeys();
+        const byokConfigured = Object.keys(storedKeys).filter((k) => Boolean(storedKeys[k]?.trim())).length;
+
+        setWorkspaceStats({
+          bookmarks,
+          todosPending: todoStats.pending,
+          todosDone: todoStats.completed,
+          notes: notesCount,
+          swarmChats,
+          byokConfigured,
+        });
+      } catch {
+        // ignore stats errors
+      }
+    };
+    loadStats();
 
     loadProfile();
 
@@ -349,13 +398,13 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
   const handleFormatChange = (format: '12' | '24') => {
     setClockFormat(format);
     localStorage.setItem('clockFormat', format);
-    window.location.reload();
+    window.dispatchEvent(new CustomEvent('prism:clock-settings'));
   };
 
   const handleStyleChange = (style: ClockStyle) => {
     setClockStyle(style);
     localStorage.setItem('clockStyle', style);
-    window.location.reload();
+    window.dispatchEvent(new CustomEvent('prism:clock-settings'));
   };
 
   const handleColorChange = (color: string) => {
@@ -367,7 +416,7 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
     setColorHistory(newHistory);
     localStorage.setItem('colorHistory', JSON.stringify(newHistory));
 
-    window.location.reload();
+    window.dispatchEvent(new CustomEvent('prism:clock-settings'));
   };
 
   const clearColorHistory = () => {
@@ -430,13 +479,14 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
   const handleFileUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
     if (file) {
+      setUploadError(null);
       if (!file.type.startsWith('image/') && !file.type.startsWith('video/')) {
-        alert('Please upload an image, GIF, or video file.');
+        setUploadError('Please upload an image, GIF, or video file.');
         return;
       }
 
       if (file.size > 50 * 1024 * 1024) {
-        alert("File is too large! Please upload a file smaller than 50MB.");
+        setUploadError('File is too large. Please upload a file smaller than 50MB.');
         return;
       }
 
@@ -462,9 +512,12 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
         setCustomMediaType(getMediaTypeFromMime(file.type));
         setSelectedBg('custom');
         window.dispatchEvent(new CustomEvent('prism:background-change'));
+        window.dispatchEvent(new CustomEvent('prism:island-event', {
+          detail: { title: 'Wallpaper updated', subtitle: file.name, duration: 2500 },
+        }));
       } catch (err) {
         console.error('Failed to save custom wallpaper:', err);
-        alert('Failed to save custom wallpaper.');
+        setUploadError('Failed to save custom wallpaper.');
       }
     }
   };
@@ -479,8 +532,13 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
   ];
 
   return (
-    <div
-      className="fixed inset-0 z-[1000] flex items-center justify-center p-4"
+    <motion.div
+      data-translucent="true"
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      exit={{ opacity: 0 }}
+      transition={{ duration: 0.2 }}
+      className="fixed inset-0 z-[1000] flex items-center justify-center p-2 sm:p-4"
       style={{ background: 'rgba(0,0,0,0.75)', backdropFilter: 'blur(16px)' }}
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
@@ -492,7 +550,8 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
           display: flex;
           width: 100%;
           max-width: 1100px;
-          max-height: 90vh;
+          height: min(90vh, 820px);
+          max-height: 92vh;
           border-radius: 20px;
           overflow: hidden;
           background: #090c12;
@@ -516,6 +575,12 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
           flex-direction: column;
           padding: 24px 14px;
           overflow-y: auto;
+        }
+
+        .sm-nav-list {
+          display: flex;
+          flex-direction: column;
+          gap: 2px;
         }
 
         .sm-logo-wrap {
@@ -547,7 +612,7 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
           font-weight: 700;
           letter-spacing: 0.10em;
           text-transform: uppercase;
-          color: #475569;
+          color: #94a3b8;
           padding: 0 10px;
           margin-bottom: 6px;
           margin-top: 4px;
@@ -567,7 +632,11 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
           text-align: left;
           font-family: 'Space Grotesk', sans-serif;
           margin-bottom: 2px;
-          outline: none;
+        }
+
+        .sm-nav-btn:focus-visible {
+          outline: 2px solid #00df81;
+          outline-offset: 2px;
         }
 
         .sm-nav-btn:hover:not(.active) {
@@ -598,8 +667,8 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
           background: rgba(255,255,255,0.04);
           border: 1px solid rgba(255,255,255,0.06);
           flex-shrink: 0;
-          color: #64748b;
-          transition: all 0.2s ease;
+          color: #94a3b8;
+          transition: color 0.2s ease, background-color 0.2s ease, border-color 0.2s ease;
         }
 
         .sm-nav-btn.active .sm-nav-icon {
@@ -613,8 +682,9 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
           z-index: 1;
           font-size: 13px;
           font-weight: 600;
-          color: #64748b;
+          color: #94a3b8;
           transition: color 0.2s ease;
+          white-space: nowrap;
         }
 
         .sm-nav-btn.active .sm-nav-label {
@@ -681,8 +751,8 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
         .sm-section-desc {
           font-size: 13px;
           font-weight: 400;
-          color: #64748b;
-          margin-bottom: 28px;
+          color: #94a3b8;
+          margin-bottom: 24px;
           line-height: 1.5;
         }
 
@@ -731,7 +801,7 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
 
         .sm-toggle-desc {
           font-size: 11.5px;
-          color: #64748b;
+          color: #94a3b8;
           line-height: 1.4;
         }
 
@@ -778,7 +848,7 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
           font-weight: 700;
           letter-spacing: 0.08em;
           text-transform: uppercase;
-          color: #64748b;
+          color: #94a3b8;
         }
 
         .sm-format-card.selected .sm-format-label {
@@ -871,7 +941,7 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
         /* Clock style grid */
         .sm-clock-grid {
           display: grid;
-          grid-template-columns: repeat(3, 1fr);
+          grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
           gap: 12px;
         }
 
@@ -933,7 +1003,7 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
         /* Background grid */
         .sm-bg-grid {
           display: grid;
-          grid-template-columns: repeat(4, 1fr);
+          grid-template-columns: repeat(auto-fill, minmax(135px, 1fr));
           gap: 10px;
         }
 
@@ -1040,26 +1110,93 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
         /* Close button */
         .sm-close-btn {
           position: absolute;
-          top: 24px;
-          right: 28px;
+          top: 20px;
+          right: 20px;
           z-index: 20;
-          width: 32px;
-          height: 32px;
-          border-radius: 8px;
+          width: 36px;
+          height: 36px;
+          border-radius: 9px;
           background: rgba(255,255,255,0.04);
-          border: 1px solid rgba(255,255,255,0.08);
-          color: #64748b;
+          border: 1px solid rgba(255,255,255,0.1);
+          color: #94a3b8;
           display: flex;
           align-items: center;
           justify-content: center;
           cursor: pointer;
-          transition: all 0.15s;
+          transition: background-color 0.15s, border-color 0.15s, color 0.15s, transform 0.1s;
+        }
+
+        .sm-close-btn:active {
+          transform: scale(0.95);
         }
 
         .sm-close-btn:hover {
           background: rgba(244,63,94,0.12);
           border-color: rgba(244,63,94,0.3);
           color: #f43f5e;
+        }
+
+        .sm-profile-grid {
+          display: grid;
+          grid-template-columns: 1fr 400px;
+          gap: 24px;
+          align-items: start;
+        }
+
+        .sm-section-body {
+          padding-right: 48px;
+        }
+
+        @media (max-width: 960px) {
+          .sm-profile-grid {
+            grid-template-columns: 1fr;
+          }
+        }
+
+        @media (max-width: 768px) {
+          .sm-root {
+            flex-direction: column;
+            height: 92vh;
+          }
+          .sm-sidebar {
+            width: 100%;
+            border-right: none;
+            border-bottom: 1px solid rgba(255,255,255,0.08);
+            padding: 12px 14px;
+            overflow-y: visible;
+          }
+          .sm-logo-wrap {
+            margin-bottom: 10px;
+          }
+          .sm-nav-section-label {
+            display: none;
+          }
+          .sm-nav-list {
+            flex-direction: row;
+            overflow-x: auto;
+            gap: 6px;
+            padding-bottom: 2px;
+            scrollbar-width: none;
+          }
+          .sm-nav-btn {
+            width: auto;
+            flex-shrink: 0;
+            padding: 7px 10px;
+            margin-bottom: 0;
+          }
+          .sm-nav-indicator {
+            display: none;
+          }
+          .sm-content {
+            padding: 20px 18px;
+          }
+          .sm-section-body {
+            padding-right: 0;
+          }
+          .sm-close-btn {
+            top: 14px;
+            right: 14px;
+          }
         }
 
         /* Profile section inputs */
@@ -1087,7 +1224,7 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
           font-weight: 700;
           letter-spacing: 0.08em;
           text-transform: uppercase;
-          color: #475569;
+          color: #94a3b8;
           margin-bottom: 6px;
           display: block;
         }
@@ -1198,13 +1335,13 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
         .sm-meta-key {
           font-family: 'JetBrains Mono', monospace;
           font-size: 10.5px;
-          color: #475569;
+          color: #94a3b8;
         }
 
         .sm-meta-val {
           font-family: 'JetBrains Mono', monospace;
           font-size: 10.5px;
-          color: #94a3b8;
+          color: #cbd5e1;
         }
 
         .sm-preview-label {
@@ -1213,11 +1350,17 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
           font-weight: 700;
           letter-spacing: 0.12em;
           text-transform: uppercase;
-          color: #475569;
+          color: #94a3b8;
           margin-bottom: 14px;
           display: flex;
           align-items: center;
           gap: 6px;
+        }
+
+        @media (prefers-reduced-motion: reduce) {
+          .sm-preview-dot {
+            animation: none;
+          }
         }
 
         .sm-preview-dot {
@@ -1259,11 +1402,16 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
       `}</style>
 
       <motion.div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Settings"
+        data-motion-sensitive="true"
         className="sm-root"
-        initial={{ opacity: 0, scale: 0.96, y: 10 }}
+        style={{ willChange: 'transform, opacity', backfaceVisibility: 'hidden' }}
+        initial={{ opacity: 0, scale: 0.92, y: 18 }}
         animate={{ opacity: 1, scale: 1, y: 0 }}
-        exit={{ opacity: 0, scale: 0.96, y: 10 }}
-        transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
+        exit={{ opacity: 0, scale: 0.94, y: 14, transition: { duration: 0.16, ease: [0.32, 0, 0.67, 0] } }}
+        transition={{ type: 'spring', stiffness: 340, damping: 24, mass: 0.8 }}
         onClick={(e) => e.stopPropagation()}
       >
         {/* Sidebar */}
@@ -1281,13 +1429,15 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
           </div>
 
           <div className="sm-nav-section-label">System Config</div>
-          <nav>
+          <nav className="sm-nav-list" aria-label="Settings sections">
             {navItems.map(item => {
               const isActive = activeSection === item.id;
               return (
                 <button
                   key={item.id}
+                  type="button"
                   onClick={() => setActiveSection(item.id)}
+                  aria-current={isActive ? 'page' : undefined}
                   className={`sm-nav-btn${isActive ? ' active' : ''}`}
                 >
                   {isActive && (
@@ -1321,23 +1471,31 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
 
         {/* Content */}
         <div className="sm-content" ref={contentRef}>
-          <button onClick={onClose} className="sm-close-btn" title="Close settings">
+          <button
+            type="button"
+            onClick={onClose}
+            className="sm-close-btn"
+            title="Close settings"
+            aria-label="Close settings"
+          >
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
               <line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" />
             </svg>
           </button>
 
-          <motion.div
-            key={activeSection}
-            initial={{ opacity: 0, y: 6 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
-            style={{ minHeight: '100%', willChange: 'opacity, transform' }}
-          >
+          <AnimatePresence mode="wait" initial={false}>
+            <motion.div
+              key={activeSection}
+              initial={{ opacity: 0, y: 10, scale: 0.99 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: -8, scale: 0.99, transition: { duration: 0.12, ease: [0.32, 0, 0.67, 0] } }}
+              transition={{ type: 'spring', stiffness: 420, damping: 26, mass: 0.7 }}
+              style={{ minHeight: '100%', willChange: 'opacity, transform', backfaceVisibility: 'hidden' }}
+            >
 
           {/* Clock Section */}
           {activeSection === 'clock' && (
-            <div style={{ paddingRight: 80 }}>
+            <div className="sm-section-body">
               <div className="sm-section-kicker">
                 <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><circle cx="12" cy="12" r="10" /><polyline points="12 6 12 12 16 14" /></svg>
                 Clock
@@ -1416,7 +1574,7 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
 
           {/* Themes Section */}
           {activeSection === 'themes' && (
-            <div style={{ paddingRight: 80 }}>
+            <div className="sm-section-body">
               <div className="sm-section-kicker">
                 <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><circle cx="12" cy="12" r="10" /><path d="M12 2a10 10 0 0 1 0 20" /><path d="M2 12h10" /></svg>
                 Themes
@@ -1432,6 +1590,11 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
                   <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><polyline points="17 8 12 3 7 8" /><line x1="12" y1="3" x2="12" y2="15" /></svg>
                   Upload GIF / Video / Image
                 </label>
+                {uploadError && (
+                  <p role="alert" style={{ fontFamily: 'JetBrains Mono', fontSize: 11, color: '#fb7185', marginBottom: 12 }}>
+                    {uploadError}
+                  </p>
+                )}
 
                 <div className="sm-bg-grid">
                   {customPreviewUrl && (
@@ -1499,7 +1662,7 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
 
           {/* Quotes Section */}
           {activeSection === 'quotes' && (
-            <div style={{ paddingRight: 80 }}>
+            <div className="sm-section-body">
               <div className="sm-section-kicker">
                 <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" /></svg>
                 Quotes
@@ -1513,7 +1676,7 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
                     <div className="sm-toggle-label">Dynamic greetings</div>
                     <div className="sm-toggle-desc">Context-aware greetings based on time of day</div>
                   </div>
-                  <AppleSwitch checked={dynamicGreetings} onCheckedChange={(checked) => { setDynamicGreetings(checked); localStorage.setItem('dynamicGreetings', checked.toString()); }} size="sm" aria-label="Show dynamic greetings" />
+                  <AppleSwitch checked={dynamicGreetings} onCheckedChange={(checked) => { setDynamicGreetings(checked); localStorage.setItem('dynamicGreetings', checked.toString()); window.dispatchEvent(new CustomEvent('prism:greeting-settings')); }} size="sm" aria-label="Show dynamic greetings" />
                 </div>
 
                 <div className="sm-toggle-row">
@@ -1521,7 +1684,7 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
                     <div className="sm-toggle-label">Show greetings</div>
                     <div className="sm-toggle-desc">Display the greeting block on the dashboard</div>
                   </div>
-                  <AppleSwitch checked={showGreetings} onCheckedChange={(checked) => { setShowGreetings(checked); localStorage.setItem('showGreetings', checked.toString()); window.location.reload(); }} size="sm" aria-label="Show greetings" />
+                  <AppleSwitch checked={showGreetings} onCheckedChange={(checked) => { setShowGreetings(checked); localStorage.setItem('showGreetings', checked.toString()); window.dispatchEvent(new CustomEvent('prism:greeting-settings')); }} size="sm" aria-label="Show greetings" />
                 </div>
               </div>
             </div>
@@ -1529,7 +1692,7 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
 
           {/* Extras Section */}
           {activeSection === 'extras' && (
-            <div style={{ paddingRight: 80 }}>
+            <div className="sm-section-body">
               <div className="sm-section-kicker">
                 <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" /></svg>
                 Extras
@@ -1568,23 +1731,44 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
 
           {/* Stats Section */}
           {activeSection === 'stats' && (
-            <div style={{ paddingRight: 80 }}>
+            <div className="sm-section-body">
               <div className="sm-section-kicker">
                 <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><line x1="18" y1="20" x2="18" y2="10" /><line x1="12" y1="20" x2="12" y2="4" /><line x1="6" y1="20" x2="6" y2="14" /></svg>
                 Stats
               </div>
-              <h2 className="sm-section-title">Statistics</h2>
-              <p className="sm-section-desc">Telemetry and usage analytics — coming soon</p>
-              <div className="sm-panel" style={{ display: 'flex', alignItems: 'center', gap: 14, opacity: 0.5 }}>
-                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#00df81" strokeWidth="1.5"><line x1="18" y1="20" x2="18" y2="10" /><line x1="12" y1="20" x2="12" y2="4" /><line x1="6" y1="20" x2="6" y2="14" /></svg>
-                <span style={{ fontFamily: 'JetBrains Mono', fontSize: 12, color: '#64748b' }}>{'// Dashboard telemetry panel — under construction'}</span>
+              <h2 className="sm-section-title">Workspace Telemetry</h2>
+              <p className="sm-section-desc">Live local storage and IndexedDB metrics across your PrismSpace tools</p>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 mb-4">
+                {[
+                  { label: 'Bookmarks Saved', value: workspaceStats.bookmarks, accent: '#00df81' },
+                  { label: 'Tasks Pending', value: workspaceStats.todosPending, accent: '#fbbf24' },
+                  { label: 'Tasks Completed', value: workspaceStats.todosDone, accent: '#00df81' },
+                  { label: 'Notepad Tabs', value: workspaceStats.notes, accent: '#ffffff' },
+                  { label: 'Swarm Sessions', value: workspaceStats.swarmChats, accent: '#00df81' },
+                  { label: 'BYOK Providers', value: `${workspaceStats.byokConfigured}/${BYOK_PROVIDERS.length}`, accent: '#cbd5e1' },
+                ].map((stat) => (
+                  <div key={stat.label} className="sm-panel" style={{ padding: '16px' }}>
+                    <div style={{ fontFamily: 'JetBrains Mono', fontSize: 10, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.07em', color: '#94a3b8', marginBottom: 6 }}>
+                      {stat.label}
+                    </div>
+                    <div style={{ fontFamily: 'JetBrains Mono', fontSize: 24, fontWeight: 800, color: stat.accent, fontVariantNumeric: 'tabular-nums' }}>
+                      {stat.value}
+                    </div>
+                  </div>
+                ))}
+              </div>
+              <div className="sm-panel" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+                <span style={{ fontFamily: 'JetBrains Mono', fontSize: 11, color: '#94a3b8' }}>
+                  All workspace state persists locally in IndexedDB and browser storage.
+                </span>
+                <span className="live-status-badge">LOCAL FIRST</span>
               </div>
             </div>
           )}
 
           {/* Profile Section */}
           {activeSection === 'profile' && (
-            <div>
+            <div className="sm-section-body">
               <div className="sm-section-kicker">
                 <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" /><circle cx="12" cy="7" r="4" /></svg>
                 Profile
@@ -1592,7 +1776,7 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
               <h2 className="sm-section-title">User Profile</h2>
               <p className="sm-section-desc" style={{ marginBottom: 20 }}>Manage your identity across PrismSpace OS</p>
 
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 420px', gap: 24, alignItems: 'start' }}>
+              <div className="sm-profile-grid">
                 {/* LEFT: editor */}
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
 
@@ -1664,7 +1848,17 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
                         <label className="sm-input-label">@Handle</label>
                         <div className="sm-handle-prefix">
                           <span className="sm-handle-at">@</span>
-                          <input type="text" value={cardHandle} placeholder={username.toLowerCase().replace(/\s+/g, '')} onChange={(e) => setCardHandle(e.target.value.replace(/\s+/g, '').toLowerCase())} className="sm-handle-input" />
+                          <input
+                            type="text"
+                            value={cardHandle}
+                            placeholder={username.toLowerCase().replace(/\s+/g, '')}
+                            onChange={(e) => {
+                              const next = e.target.value.replace(/\s+/g, '').toLowerCase();
+                              setCardHandle(next);
+                              localStorage.setItem('profile_card_handle', next);
+                            }}
+                            className="sm-handle-input"
+                          />
                         </div>
                       </div>
                       <div>
@@ -1833,11 +2027,11 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
                     <div className="sm-panel-title">Account Metadata</div>
                     <div className="sm-meta-row">
                       <span className="sm-meta-key">Profile created</span>
-                      <span className="sm-meta-val">{new Date().toLocaleDateString()}</span>
+                      <span className="sm-meta-val">{profileDates.created}</span>
                     </div>
                     <div className="sm-meta-row">
                       <span className="sm-meta-key">Last updated</span>
-                      <span className="sm-meta-val">{new Date().toLocaleDateString()}</span>
+                      <span className="sm-meta-val">{profileDates.updated}</span>
                     </div>
                   </div>
                 </div>
@@ -1886,9 +2080,10 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
               </div>
             </div>
           )}
-          </motion.div>
+            </motion.div>
+          </AnimatePresence>
         </div>
       </motion.div>
-    </div>
+    </motion.div>
   );
 }

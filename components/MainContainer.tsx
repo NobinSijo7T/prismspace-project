@@ -55,14 +55,25 @@ export function MainContainer() {
   const [showGreetings, setShowGreetings] = useState(true);
 
   useEffect(() => {
-    const savedShowGreetings = localStorage.getItem('showGreetings') !== 'false';
-    setShowGreetings(savedShowGreetings);
+    const syncPrefs = () => {
+      const savedShowGreetings = localStorage.getItem('showGreetings') !== 'false';
+      setShowGreetings(savedShowGreetings);
+    };
+
+    syncPrefs();
 
     const days = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
     const today = new Date().getDay();
     const currentDay = days[today];
 
     setQuotes(dailyQuotes[currentDay] || fallbackQuotes[currentDay]);
+
+    window.addEventListener('prism:greeting-settings', syncPrefs);
+    window.addEventListener('storage', syncPrefs);
+    return () => {
+      window.removeEventListener('prism:greeting-settings', syncPrefs);
+      window.removeEventListener('storage', syncPrefs);
+    };
   }, []);
 
   /**
@@ -74,26 +85,33 @@ export function MainContainer() {
     window.dispatchEvent(new CustomEvent('prism:open-agent-swarm', { detail: { query, model, provider } }));
   };
 
+  const scrollToDevSpace = () => {
+    const el = document.getElementById('dev-space');
+    if (!el) return;
+    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    el.scrollIntoView({ behavior: reduceMotion ? 'auto' : 'smooth', block: 'start' });
+  };
+
   return (
-    <div
-      className="h-screen flex flex-col items-center justify-center text-center sticky top-0 z-[1]"
+    <main
+      className="min-h-screen flex flex-col items-center justify-center text-center sticky top-0 z-[1] pt-20 pb-24 sm:pt-24 sm:pb-24"
     >
       <motion.div
-        className="flex flex-col items-center gap-[20px] w-full px-6"
+        className="flex flex-col items-center gap-4 sm:gap-5 w-full px-4 sm:px-6"
         variants={staggerContainer}
         initial="hidden"
         animate="visible"
       >
         {showGreetings && (
-          <motion.div className="text-center mb-2" variants={staggerItem}>
+          <motion.div className="text-center mb-1 sm:mb-2 max-w-[92vw]" variants={staggerItem}>
             <h1 className="sr-only">PrismSpace AI developer workspace</h1>
             <p
-              className="font-sans text-[2.4rem] font-[900] tracking-[-0.04em] leading-[1.05] lowercase mb-3 text-white drop-shadow-[0_2px_15px_rgba(0,0,0,0.6)]"
+              className="font-sans text-[clamp(1.35rem,3.4vw,2.4rem)] font-[900] tracking-[-0.04em] leading-[1.05] lowercase mb-2.5 sm:mb-3 text-white drop-shadow-[0_2px_15px_rgba(0,0,0,0.6)]"
             >
               {quotes.primary}
             </p>
             <div className="cutout-box">
-              <p className="cutout-text text-[2rem]" style={{ fontWeight: 800 }}>
+              <p className="cutout-text !text-[clamp(1.2rem,3vw,2rem)]" style={{ fontWeight: 800 }}>
                 {quotes.secondary}
               </p>
             </div>
@@ -109,6 +127,20 @@ export function MainContainer() {
           <SearchBar onAgentSubmit={handleAgentSubmit} />
         </motion.div>
       </motion.div>
-    </div>
+
+      {/* Wayfinding cue for Dev Space below the fold */}
+      <motion.button
+        type="button"
+        onClick={scrollToDevSpace}
+        aria-label="Scroll to Dev Space tools"
+        className="obsidian-glass fixed bottom-5 left-1/2 -translate-x-1/2 z-[90] hidden sm:inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full text-[11px] font-mono font-semibold text-slate-300 hover:text-[#00df81] hover:border-[#00df81]/40 transition-colors cursor-pointer active:scale-95"
+        initial={{ opacity: 0, y: 10 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ delay: 0.45, duration: 0.35, ease: [0.16, 1, 0.3, 1] }}
+      >
+        <span>dev space</span>
+        <span aria-hidden="true" className="text-[#00df81]">↓</span>
+      </motion.button>
+    </main>
   );
 }
