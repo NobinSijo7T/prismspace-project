@@ -21,7 +21,7 @@
  */
 
 import React, { type ReactNode } from 'react';
-import { TerminalSquare } from 'lucide-react';
+import { Globe, TerminalSquare } from 'lucide-react';
 
 export interface McpToolManifest {
   name: string;
@@ -153,6 +153,10 @@ export function MemoryLogo({ className = 'size-5' }: { className?: string }) {
 
 export function TerminalLogo({ className = 'size-5' }: { className?: string }) {
   return <TerminalSquare className={className} strokeWidth={1.75} />;
+}
+
+export function BrowserLogo({ className = 'size-5' }: { className?: string }) {
+  return <Globe className={className} style={{ color: '#00DF81' }} strokeWidth={1.75} />;
 }
 
 // ── MCP Server Definitions ───────────────────────────────────────────────────
@@ -652,6 +656,67 @@ export const MCP_SERVER_REGISTRY: Record<string, McpServerMeta> = {
     docsUrl: 'https://modelcontextprotocol.io',
     isBuiltIn: true,
   },
+
+  browser: {
+    id: 'browser',
+    name: 'browser',
+    displayName: 'Browser (Playwright)',
+    subtitle: 'Multi-Agent Headless Chromium',
+    category: 'developer',
+    transport: 'stdio',
+    defaultCommand: 'npx',
+    defaultArgs: ['-y', '@playwright/mcp'],
+    description: 'Headless Chromium automation for 3-agent navigation, DOM extraction, clicking, typing, and live cursor streaming.',
+    longDescription:
+      'Provides isolated Playwright browser contexts per swarm agent (Agent-A, Agent-B, Agent-C) with live viewport frame capture and multi-cursor telemetry rendered in the Agent Swarm window.',
+    primaryEnvKey: 'PRISM_HEADLESS_BROWSER',
+    envKeys: [
+      {
+        key: 'PRISM_HEADLESS_BROWSER',
+        label: 'Headless Mode',
+        description: 'Set to "true" for headless background execution or "false" for visible desktop Chromium windows',
+        placeholder: 'true',
+      },
+    ],
+    capabilities: ['Multi-Agent Tabs', 'Live Cursors', 'DOM Extraction', 'Click & Type', 'Screenshots'],
+    tools: [
+      {
+        name: 'browser_navigate',
+        signature: 'browser_navigate(url)',
+        description: 'Open a URL in this agent browser context and capture a live viewport frame.',
+        example: '{"tool": "browser_navigate", "arguments": {"url": "https://example.com"}}',
+      },
+      {
+        name: 'browser_click',
+        signature: 'browser_click(selector?, text?, x?, y?)',
+        description: 'Move the agent cursor to an element or coordinate and click it.',
+        example: '{"tool": "browser_click", "arguments": {"selector": "a.more-info"}}',
+      },
+      {
+        name: 'browser_type',
+        signature: 'browser_type(selector, text, submit?)',
+        description: 'Focus an input element, type text, and optionally submit.',
+        example: '{"tool": "browser_type", "arguments": {"selector": "input[name=q]", "text": "MCP", "submit": true}}',
+      },
+      {
+        name: 'browser_extract',
+        signature: 'browser_extract(selector?, include_links?)',
+        description: 'Extract headings, links, and visible text from the active page.',
+        example: '{"tool": "browser_extract", "arguments": {"include_links": true}}',
+      },
+      {
+        name: 'browser_screenshot',
+        signature: 'browser_screenshot(full_page?)',
+        description: 'Capture a fresh viewport screenshot for the live UI window.',
+        example: '{"tool": "browser_screenshot", "arguments": {"full_page": false}}',
+      },
+    ],
+    brandColor: '#00DF81',
+    glowColor: 'rgba(0, 223, 129, 0.35)',
+    badgeText: 'Playwright MCP',
+    docsUrl: 'https://playwright.dev',
+    isBuiltIn: true,
+  },
 };
 
 // The 5 primary featured MCP servers requested by the user
@@ -684,6 +749,9 @@ export function getMcpServerMeta(serverName: string): McpServerMeta {
   }
   if (normalized === 'fs' || normalized === 'files' || normalized === 'workspace') {
     return MCP_SERVER_REGISTRY.filesystem;
+  }
+  if (normalized === 'playwright' || normalized === 'chromium' || normalized === 'web') {
+    return MCP_SERVER_REGISTRY.browser;
   }
 
   // Generic fallback
@@ -739,6 +807,9 @@ export function renderMcpServerIcon(serverId: string, className = 'size-5'): Rea
       return <MemoryLogo className={className} />;
     case 'terminal':
       return <TerminalLogo className={className} />;
+    case 'browser':
+    case 'playwright':
+      return <BrowserLogo className={className} />;
     default:
       return <FilesystemLogo className={className} />;
   }

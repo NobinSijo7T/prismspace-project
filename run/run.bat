@@ -52,7 +52,7 @@ echo.
 echo  [3/3] Launching Frontend & Backend in separate console windows...
 echo.
 
-start "PrismSpace Backend (FastAPI)" cmd /c "cd /d "%~dp0..\backend" && if exist .venv\Scripts\python.exe (.venv\Scripts\python.exe hive_api.py) else (python hive_api.py)"
+start "PrismSpace Backend (FastAPI)" cmd /c "cd /d "%~dp0..\backend" && if exist .venv\Scripts\python.exe (.venv\Scripts\python.exe muliti-agent.py) else (python muliti-agent.py)"
 start "PrismSpace Frontend (Next.js)" cmd /c "cd /d "%~dp0.." && npm run dev"
 
 echo  Both services launched. Keep this window open or close it when done.

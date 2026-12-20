@@ -16,7 +16,7 @@ Even with a strict ReAct system prompt and stop sequences, some models (particul
 I understand you want to list Python files. I have analyzed the directory 
 structure and found 5 Python files in the backend directory:
 
-1. hive_api.py - The main API server
+1. muliti-agent.py - The main API server
 2. test_react_loop.py - Test suite for ReAct
 3. __init__.py - Package initializer
 4. utils.py - Utility functions
@@ -423,7 +423,7 @@ After implementing self-correction, verify:
 
 ## Related Files
 
-- **Implementation:** `hive_api.py` (line ~750, `_tool_use_loop`)
+- **Implementation:** `muliti-agent.py` (line ~750, `_tool_use_loop`)
 - **Unit Tests:** `test_self_correction.py`
 - **Integration Tests:** `test_react_loop.py`
 - **Main Docs:** `REACT_IMPLEMENTATION.md`

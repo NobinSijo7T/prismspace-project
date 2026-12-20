@@ -89,7 +89,7 @@ export interface CreateAgentPayload {
   human_in_loop?: boolean;
   chat_history?: AgentChatContextMessage[];
   user_id?: string;
-  worker_models?: Array<{ model: string; provider: ModelProvider }>;
+  worker_models?: Array<{ model: string; provider: ModelProvider; api_key?: string }>;
 }
 
 export interface SwarmIntelligence {
@@ -99,6 +99,50 @@ export interface SwarmIntelligence {
   recommended_workers?: number;
   provider_confidence?: number;
   models_loaded?: number;
+}
+
+export interface AgentBrowserCursor {
+  id: string;
+  role: string;
+  color: string;
+  x: number;
+  y: number;
+  action: string;
+  target: string;
+  url: string;
+  title: string;
+  screenshot: string | null;
+  active: boolean;
+  click_seq: number;
+  updated_at: string;
+}
+
+export interface AgentBrowserEvent {
+  id: string;
+  worker: string;
+  role: string;
+  color: string;
+  action: string;
+  target: string;
+  url: string;
+  x: number;
+  y: number;
+  timestamp: string;
+}
+
+export interface AgentBrowserState {
+  run_id: string;
+  active: boolean;
+  browser_used: boolean;
+  viewport: { width: number; height: number };
+  active_worker: string;
+  active_url: string;
+  active_title: string;
+  screenshot: string | null;
+  cursors: AgentBrowserCursor[];
+  workers: Record<string, AgentBrowserCursor>;
+  events: AgentBrowserEvent[];
+  updated_at: string;
 }
 
 // Per-user Gmail owner stored after OAuth callback (?gmail_user_id=...)
@@ -156,6 +200,12 @@ export async function getAgent(id: string): Promise<SwarmAgent> {
   const res = await fetch(`${BASE}/agents/${id}`);
   if (!res.ok) throw new Error(`Agent not found: ${id}`);
   return res.json();
+}
+
+export async function getAgentBrowserState(id: string): Promise<AgentBrowserState> {
+  const res = await fetch(`${BASE}/agents/${id}/browser`, { cache: 'no-store' });
+  if (!res.ok) throw new Error(`Browser state unavailable: ${res.status}`);
+  return res.json() as Promise<AgentBrowserState>;
 }
 
 export async function analyzeSwarmIntelligence(text: string): Promise<SwarmIntelligence> {

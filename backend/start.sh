@@ -71,4 +71,4 @@ echo "  🚀 Starting Hive Bridge API on http://localhost:7433"
 echo "     Press Ctrl+C to stop"
 echo ""
 
-exec "$VENV_PYTHON" "$SCRIPT_DIR/hive_api.py"
+exec "$VENV_PYTHON" "$SCRIPT_DIR/muliti-agent.py"

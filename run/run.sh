@@ -241,7 +241,7 @@ trap cleanup SIGINT SIGTERM EXIT
 # 1. Start Backend
 if [[ "$SERVICE" != "frontend" ]]; then
   echo -e "${MAGENTA}  🚀 [BACKEND] Starting FastAPI Hive API on http://localhost:7433...${RESET}"
-  (cd "$BACKEND_DIR" && "$VENV_PYTHON" hive_api.py) &
+  (cd "$BACKEND_DIR" && "$VENV_PYTHON" muliti-agent.py) &
   BACKEND_PID=$!
   PIDS+=("$BACKEND_PID")
   echo -e "${DIM}  🌟 [BACKEND] Running with PID ${BACKEND_PID}${RESET}"

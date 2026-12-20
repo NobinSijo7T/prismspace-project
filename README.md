@@ -348,7 +348,7 @@ POST /api/agents/{agent_id}/cancel-operation
 
 ```powershell
 # Validate Python modules
-python -m py_compile backend\hive_api.py backend\os_tools.py
+python -m py_compile backend\muliti-agent.py backend\os_tools.py
 
 # Validate the production frontend build
 npm run build
@@ -452,7 +452,7 @@ prismspace-web/
 │   ├── globals.css              # Global styles & design tokens
 │   └── page.tsx                 # Main developer dashboard entry point
 ├── backend/                     # Python Hive FastAPI Backend
-│   ├── hive_api.py              # FastAPI server, MCP router, and agent tool loop
+│   ├── muliti-agent.py              # FastAPI server, MCP router, and agent tool loop
 │   ├── os_tools.py              # Cross-platform structured operating-system tools
 │   ├── model_inference.py       # Inference endpoint integration
 │   ├── test_model_inference.py  # Model test suite

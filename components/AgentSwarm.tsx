@@ -31,6 +31,7 @@ import {
   Eye,
   EyeOff,
   GitBranch,
+  Globe,
   KeyRound,
   Layers,
   ListTree,
@@ -227,6 +228,7 @@ import {
   approveAgent,
   streamAgentLogs,
   checkSwarmHealth,
+  getAgentBrowserState,
   listMcpServers,
   saveMcpToken,
   removeMcpToken,
@@ -237,6 +239,7 @@ import {
   STATUS_COLORS,
   STATUS_LABELS,
   isTerminal,
+  type AgentBrowserState,
   type McpServerStatus,
   type McpTokenStatus,
   type SwarmIntelligence,
@@ -246,6 +249,7 @@ import toast from 'react-hot-toast';
 import { AgentCard } from './AgentCard';
 import GridLoader from '@/components/ui/smoothui/grid-loader';
 import { SwarmDagGraph } from './SwarmDagGraph';
+import { SwarmBrowserWindow } from './SwarmBrowserWindow';
 import { db, type AgentChatMessage } from '@/lib/db';
 
 interface AgentSwarmProps {
@@ -396,7 +400,7 @@ function TransferProgress({ status, onCancel }: { status: TransferStatus | null;
 
 // ── View types ──────────────────────────────────────────────────────────────
 type SwarmView = 'launch' | 'runs' | 'settings';
-type InspectorTab = 'dag' | 'logs' | 'output';
+type InspectorTab = 'dag' | 'browser' | 'logs' | 'output';
 
 const VIEW_TABS: { id: SwarmView; label: string; icon: typeof Send }[] = [
   { id: 'launch', label: 'Launch', icon: Send },
@@ -599,6 +603,8 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
   // View navigation
   const [activeView, setActiveView] = useState<SwarmView>('launch');
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>('dag');
+  const [browserState, setBrowserState] = useState<AgentBrowserState | null>(null);
+  const autoSwitchedBrowserRef = useRef<string | null>(null);
 
   const logsEndRef = useRef<HTMLDivElement>(null);
   const cleanupLogStream = useRef<(() => void) | null>(null);
@@ -872,10 +878,15 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
         updatedAt: now,
       });
 
-      const launchWorkerModels = workerModels.slice(0, launchMaxAgents).map((workerModel, index) => ({
-        model: index === 0 && customModel ? customModel : workerModel,
-        provider: (index === 0 && customProvider ? customProvider : getProviderForModel(workerModel)) as ModelProvider,
-      }));
+      const launchWorkerModels = workerModels.slice(0, launchMaxAgents).map((workerModel, index) => {
+        const wModel = index === 0 && customModel ? customModel : workerModel;
+        const wProvider = (index === 0 && customProvider ? customProvider : getProviderForModel(workerModel)) as ModelProvider;
+        return {
+          model: wModel,
+          provider: wProvider,
+          api_key: getStoredApiKey(wProvider) || undefined,
+        };
+      });
       const launchModel = launchWorkerModels[0]?.model || customModel || model;
       const launchProvider = launchWorkerModels[0]?.provider || customProvider || provider || getProviderForModel(launchModel);
       const byokApiKey = getStoredApiKey(launchProvider);
@@ -1039,13 +1050,58 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
       if (isTerminal(selectedAgent.status) && selectedAgent.result && (switchedAgent || justFinished)) {
         setInspectorTab('output');
       } else if (switchedAgent && !isTerminal(selectedAgent.status)) {
-        setInspectorTab('dag');
+        const looksBrowserTask = /browser|playwright|navigate|http|https|website|url|scrape|click/i.test(
+          selectedAgent.objective,
+        );
+        setInspectorTab(looksBrowserTask ? 'browser' : 'dag');
       }
 
       prevSelectedStatusRef.current = { id: selectedAgent.id, status: selectedAgent.status };
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedAgent]);
+
+  // Poll live browser viewport & 3-agent cursors for the selected run
+  useEffect(() => {
+    if (!selectedId) {
+      setBrowserState(null);
+      return;
+    }
+
+    let cancelled = false;
+    const isActiveRun = selectedAgent ? !isTerminal(selectedAgent.status) : true;
+
+    const fetchBrowser = async () => {
+      try {
+        const state = await getAgentBrowserState(selectedId);
+        if (cancelled) return;
+        setBrowserState(state);
+        if (
+          state.browser_used &&
+          !isTerminal(selectedAgent?.status ?? 'running') &&
+          autoSwitchedBrowserRef.current !== selectedId
+        ) {
+          autoSwitchedBrowserRef.current = selectedId;
+          setInspectorTab('browser');
+        }
+      } catch {
+        // ignore transient polling errors
+      }
+    };
+
+    fetchBrowser();
+    if (!isActiveRun) {
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    const timer = setInterval(fetchBrowser, 900);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [selectedId, selectedAgent?.status]);
 
   const activeAgents = agents.filter((agent) => !isTerminal(agent.status)).length;
   const completedAgents = agents.filter((agent) => agent.status === 'completed').length;
@@ -1338,6 +1394,7 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
                     onOpenByok={() => setShowByokModal(true)}
                     showModelSelector={false}
                     templates={[
+                      { label: '3-Tab Browser + MCP', text: 'Use 3 agents in separate browser tabs: Agent-A opens https://example.com, Agent-B opens https://www.iana.org/domains/reserved and extracts links, and Agent-C verifies and summarizes both tabs.' },
                       { label: 'Research & Map', text: 'Research latest advancements and synthesize an architectural breakdown.' },
                       { label: 'Code Review & Audit', text: 'Audit recent commits, check for edge-case regressions, and formulate fixes.' },
                       { label: 'Feature Spec', text: 'Draft a fullstack implementation spec with API models, components, and tests.' },
@@ -1987,6 +2044,12 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
                         >
                           {([
                             { id: 'dag' as InspectorTab, label: 'Pipeline', icon: GitBranch },
+                            {
+                              id: 'browser' as InspectorTab,
+                              label: 'Browser',
+                              icon: Globe,
+                              dot: Boolean(browserState?.browser_used || browserState?.active),
+                            },
                             { id: 'logs' as InspectorTab, label: 'Logs', icon: TerminalSquare },
                             { id: 'output' as InspectorTab, label: 'Output', icon: Sparkles, dot: !!selectedAgent.result },
                           ]).map((tab) => {
@@ -2062,6 +2125,11 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
                           )}
                           <div ref={logsEndRef} />
                         </div>
+                      </div>
+
+                      {/* Live Multi-Agent Browser Window Tab */}
+                      <div className={`h-full min-h-0 ${inspectorTab === 'browser' ? 'block' : 'hidden'}`}>
+                        <SwarmBrowserWindow agent={selectedAgent} browserState={browserState} />
                       </div>
 
                       {/* Logs Tab */}

@@ -1,4 +1,4 @@
-# Copyright 2026 Prism AI Labs.
+﻿# Copyright 2026 Prism AI Labs.
 # SPDX-License-Identifier: Apache-2.0
 <#
 .SYNOPSIS
@@ -213,7 +213,7 @@ try {
     if ($Service -ne 'Frontend') {
         Write-Color "  [>>] [BACKEND] Starting FastAPI Hive API on http://localhost:7433..." [ConsoleColor]::Magenta
         $backendProcess = Start-Process -FilePath $venvPython `
-            -ArgumentList "hive_api.py" `
+            -ArgumentList "muliti-agent.py" `
             -WorkingDirectory $BackendDir `
             -PassThru
         $processes += $backendProcess

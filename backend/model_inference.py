@@ -28,7 +28,8 @@ LOG = logging.getLogger("model_inference")
 # Path to trained model artifacts
 # ---------------------------------------------------------------------------
 
-ARTIFACTS_DIR = Path(__file__).resolve().parent.parent / "model" / "artifacts"
+MODEL_DIR = Path(__file__).resolve().parent.parent / "model"
+ARTIFACTS_DIR = MODEL_DIR / "Prismspace_model" / "model_router" / "artifacts"
 
 # ---------------------------------------------------------------------------
 # Singleton model registry — loaded once, reused forever
@@ -63,6 +64,8 @@ def _meets_quality_gate(key: str) -> bool:
     if gate is None:
         return True
     report_path = ARTIFACTS_DIR / "training_report.json"
+    if not report_path.exists():
+        report_path = MODEL_DIR / "artifacts" / "training_report.json"
     try:
         report = __import__("json").loads(report_path.read_text(encoding="utf-8"))
         result = next(item for item in report.get("results", []) if item.get("model_name") == key)
@@ -96,6 +99,8 @@ def _load_models() -> None:
 
     for key, filename in artifact_files.items():
         path = ARTIFACTS_DIR / filename
+        if not path.exists():
+            path = MODEL_DIR / "artifacts" / filename
         if not _meets_quality_gate(key):
             continue
         if path.exists():

@@ -133,7 +133,7 @@ curl -X POST http://localhost:7433/api/agents \
 
 ## Files Changed
 
-1. **`hive_api.py`** - Added self-correction logic to `_tool_use_loop`
+1. **`muliti-agent.py`** - Added self-correction logic to `_tool_use_loop`
 2. **`test_self_correction.py`** - New test suite
 3. **`SELF_CORRECTION_GUIDE.md`** - Full documentation
 
@@ -208,7 +208,7 @@ if not tool_calls:
 📄 SELF_CORRECTION_GUIDE.md      ← Full documentation
 📄 REACT_IMPLEMENTATION.md       ← Overall ReAct pattern docs
 📄 test_self_correction.py       ← Unit tests
-📄 hive_api.py                   ← Implementation (line ~750)
+📄 muliti-agent.py                   ← Implementation (line ~750)
 ```
 
 ---
@@ -235,6 +235,6 @@ if not tool_calls:
 **Ready to test with real LLMs!** 🚀
 
 ```bash
-python hive_api.py  # Start backend
+python muliti-agent.py  # Start backend
 # Then test with NVIDIA Nemotron via API
 ```

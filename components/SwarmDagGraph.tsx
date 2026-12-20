@@ -43,7 +43,7 @@ export function SwarmDagGraph({ agent, logLines }: SwarmDagGraphProps) {
   const hasFigma = /figma/i.test(fullText);
   const hasGithub = /github|commit|repo|pull request|pr\b/i.test(fullText);
   const hasDatabase = /database|postgres|sqlite|sql|db\b/i.test(fullText);
-  const hasBrowser = /browser|web|scrape|search/i.test(fullText);
+  const hasBrowser = /browser|web|scrape|search|playwright|navigate|click|url|https?:\/\//i.test(fullText);
   const hasTerminal = /terminal|bash|shell|command/i.test(fullText);
 
   // List of active detected MCPs

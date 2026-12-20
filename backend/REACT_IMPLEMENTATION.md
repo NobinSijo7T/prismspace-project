@@ -2,7 +2,7 @@
 
 ## Overview
 
-This document explains the strict ReAct (Reason → Act → STOP → Observe) pattern implementation in `hive_api.py` that prevents LLM hallucination of tool execution results.
+This document explains the strict ReAct (Reason → Act → STOP → Observe) pattern implementation in `muliti-agent.py` that prevents LLM hallucination of tool execution results.
 
 ## The Problem
 

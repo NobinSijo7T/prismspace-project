@@ -51,11 +51,12 @@ config-loader.html
 __pycache__/
 *.py[cod]
 
-# generated model data
+# generated model caches & raw downloaded datasets
 model/datasets/
 model/artifacts*/
 model/artifacts/**
-model/**
+model/**/.cache/
+.cache/
 
 # LaTeX intermediate and log files
 *.log

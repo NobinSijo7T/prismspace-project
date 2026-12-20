@@ -1,0 +1,704 @@
+# Copyright 2026 Prism AI Labs.
+# SPDX-License-Identifier: Apache-2.0
+"""
+Multi-Agent Playwright Browser Automation & Cursor Telemetry Engine
+====================================================================
+Provides isolated Playwright BrowserContexts per worker agent (Agent-A,
+Agent-B, Agent-C) on a dedicated background thread (Windows-safe with
+uvicorn --reload) and exposes live screenshots + cursor coordinates for
+the PrismSpace Multi-Agent UI window.
+"""
+
+from __future__ import annotations
+
+import base64
+import concurrent.futures
+import os
+import queue
+import threading
+import time
+import uuid
+from datetime import datetime
+from typing import Any, Callable, Optional
+
+VIEWPORT_WIDTH = 1280
+VIEWPORT_HEIGHT = 720
+
+WORKER_PROFILES: dict[str, dict[str, Any]] = {
+    "Agent-A": {
+        "role": "Navigator",
+        "color": "#00df81",
+        "default_x": 280.0,
+        "default_y": 210.0,
+    },
+    "Agent-B": {
+        "role": "Analyst",
+        "color": "#38bdf8",
+        "default_x": 640.0,
+        "default_y": 360.0,
+    },
+    "Agent-C": {
+        "role": "Verifier",
+        "color": "#a78bfa",
+        "default_x": 980.0,
+        "default_y": 470.0,
+    },
+}
+
+BROWSER_TOOLS = {
+    "browser_navigate",
+    "browser_click",
+    "browser_type",
+    "browser_scroll",
+    "browser_extract",
+    "browser_screenshot",
+    "browser_close",
+    "playwright_navigate",
+    "playwright_click",
+    "playwright_type",
+    "playwright_scroll",
+    "playwright_extract",
+    "playwright_screenshot",
+    "playwright_close",
+}
+
+_STATE_LOCK = threading.RLock()
+_SESSIONS: dict[str, dict[str, Any]] = {}
+
+
+def _now_iso() -> str:
+    return datetime.utcnow().isoformat()
+
+
+def _normalize_url(raw_url: str) -> str:
+    url = (raw_url or "").strip()
+    if not url:
+        raise ValueError("URL is required for browser_navigate.")
+    if not url.startswith(("http://", "https://", "about:", "data:")):
+        url = f"https://{url}"
+    return url
+
+
+def _worker_profile(worker: str) -> dict[str, Any]:
+    return WORKER_PROFILES.get(
+        worker,
+        {
+            "role": "Worker",
+            "color": "#00df81",
+            "default_x": 640.0,
+            "default_y": 360.0,
+        },
+    )
+
+
+def init_browser_session(run_id: str, max_agents: int = 3) -> dict[str, Any]:
+    """Ensure a live browser telemetry state exists for `run_id`."""
+    count = max(1, min(3, int(max_agents or 3)))
+    worker_names = [f"Agent-{chr(65 + i)}" for i in range(count)]
+
+    with _STATE_LOCK:
+        existing = _SESSIONS.get(run_id)
+        if existing is not None:
+            return existing
+
+        workers: dict[str, dict[str, Any]] = {}
+        for name in worker_names:
+            prof = _worker_profile(name)
+            workers[name] = {
+                "id": name,
+                "role": prof["role"],
+                "color": prof["color"],
+                "x": prof["default_x"],
+                "y": prof["default_y"],
+                "action": "idle",
+                "target": "Standby",
+                "url": "about:blank",
+                "title": "Standby",
+                "screenshot": None,
+                "active": False,
+                "click_seq": 0,
+                "updated_at": _now_iso(),
+            }
+
+        session = {
+            "run_id": run_id,
+            "active": True,
+            "browser_used": False,
+            "viewport": {"width": VIEWPORT_WIDTH, "height": VIEWPORT_HEIGHT},
+            "active_worker": worker_names[0],
+            "active_url": "about:blank",
+            "active_title": "Browser Sandbox Standby",
+            "screenshot": None,
+            "workers": workers,
+            "events": [],
+            "updated_at": _now_iso(),
+        }
+        _SESSIONS[run_id] = session
+        return session
+
+
+def get_browser_state(run_id: str) -> dict[str, Any]:
+    """Return a JSON-serializable snapshot of the browser window and 3 agent cursors."""
+    with _STATE_LOCK:
+        session = _SESSIONS.get(run_id)
+        if not session:
+            return {
+                "run_id": run_id,
+                "active": False,
+                "browser_used": False,
+                "viewport": {"width": VIEWPORT_WIDTH, "height": VIEWPORT_HEIGHT},
+                "active_worker": "Agent-A",
+                "active_url": "about:blank",
+                "active_title": "Browser Standby",
+                "screenshot": None,
+                "cursors": [],
+                "workers": {},
+                "events": [],
+                "updated_at": _now_iso(),
+            }
+
+        workers_copy = {k: dict(v) for k, v in session["workers"].items()}
+        cursors = list(workers_copy.values())
+        return {
+            "run_id": run_id,
+            "active": session["active"],
+            "browser_used": session["browser_used"],
+            "viewport": dict(session["viewport"]),
+            "active_worker": session["active_worker"],
+            "active_url": session["active_url"],
+            "active_title": session["active_title"],
+            "screenshot": session["screenshot"],
+            "cursors": cursors,
+            "workers": workers_copy,
+            "events": list(session["events"]),
+            "updated_at": session["updated_at"],
+        }
+
+
+def update_worker_cursor(
+    run_id: str,
+    worker: str,
+    action: str,
+    target: str = "",
+    *,
+    x: Optional[float] = None,
+    y: Optional[float] = None,
+    url: Optional[str] = None,
+    title: Optional[str] = None,
+    screenshot: Optional[str] = None,
+    active: bool = True,
+    increment_click: bool = False,
+    browser_used: bool = False,
+) -> None:
+    """Update a worker's cursor position/action and append a timeline event."""
+    session = init_browser_session(run_id, max_agents=3)
+    with _STATE_LOCK:
+        if worker not in session["workers"]:
+            prof = _worker_profile(worker)
+            session["workers"][worker] = {
+                "id": worker,
+                "role": prof["role"],
+                "color": prof["color"],
+                "x": prof["default_x"],
+                "y": prof["default_y"],
+                "action": "idle",
+                "target": "Standby",
+                "url": "about:blank",
+                "title": "Standby",
+                "screenshot": None,
+                "active": False,
+                "click_seq": 0,
+                "updated_at": _now_iso(),
+            }
+
+        w = session["workers"][worker]
+        if x is not None:
+            w["x"] = max(12.0, min(float(VIEWPORT_WIDTH - 12), float(x)))
+        if y is not None:
+            w["y"] = max(12.0, min(float(VIEWPORT_HEIGHT - 12), float(y)))
+        w["action"] = action
+        if target:
+            w["target"] = target[:140]
+        if url is not None:
+            w["url"] = url
+        if title is not None:
+            w["title"] = title
+        if screenshot is not None:
+            w["screenshot"] = screenshot
+            session["screenshot"] = screenshot
+        w["active"] = active
+        if increment_click:
+            w["click_seq"] = int(w.get("click_seq", 0)) + 1
+        w["updated_at"] = _now_iso()
+
+        if browser_used:
+            session["browser_used"] = True
+        if active:
+            session["active_worker"] = worker
+        if url is not None:
+            session["active_url"] = url
+        if title is not None:
+            session["active_title"] = title
+        session["updated_at"] = _now_iso()
+
+        if action not in ("idle",):
+            session["events"].append(
+                {
+                    "id": uuid.uuid4().hex[:8],
+                    "worker": worker,
+                    "role": w["role"],
+                    "color": w["color"],
+                    "action": action,
+                    "target": w["target"],
+                    "url": w["url"],
+                    "x": round(w["x"], 1),
+                    "y": round(w["y"], 1),
+                    "timestamp": datetime.utcnow().strftime("%H:%M:%S"),
+                }
+            )
+            if len(session["events"]) > 40:
+                session["events"] = session["events"][-40:]
+
+
+def mark_browser_run_finished(run_id: str) -> None:
+    """Mark all workers inactive at the end of an agent run while keeping last frame."""
+    with _STATE_LOCK:
+        session = _SESSIONS.get(run_id)
+        if not session:
+            return
+        session["active"] = False
+        session["updated_at"] = _now_iso()
+        for w in session["workers"].values():
+            w["active"] = False
+            if w["action"] not in ("done", "idle"):
+                w["action"] = "done"
+
+
+class _PlaywrightWorkerThread:
+    """Owns a single Playwright sync instance on a dedicated daemon thread."""
+
+    def __init__(self) -> None:
+        self._queue: queue.Queue[
+            tuple[Callable[[], Any], concurrent.futures.Future]
+        ] = queue.Queue()
+        self._thread: Optional[threading.Thread] = None
+        self._start_lock = threading.Lock()
+        self._pw: Any = None
+        self._browser: Any = None
+        # (run_id, worker) -> {"context": BrowserContext, "page": Page}
+        self._pages: dict[tuple[str, str], dict[str, Any]] = {}
+
+    def _ensure_thread(self) -> None:
+        with self._start_lock:
+            if self._thread and self._thread.is_alive():
+                return
+            self._thread = threading.Thread(
+                target=self._loop,
+                name="prism-playwright-worker",
+                daemon=True,
+            )
+            self._thread.start()
+
+    def _ensure_browser(self) -> Any:
+        if self._browser is not None and self._browser.is_connected():
+            return self._browser
+
+        from playwright.sync_api import sync_playwright
+
+        if self._pw is None:
+            self._pw = sync_playwright().start()
+
+        headless = os.getenv("PRISM_HEADLESS_BROWSER", "true").lower() not in (
+            "0",
+            "false",
+            "no",
+        )
+        launch_args = [
+            "--disable-blink-features=AutomationControlled",
+            "--no-sandbox",
+        ]
+
+        # Try bundled Chromium first, then fall back to system Edge/Chrome if needed.
+        errors: list[str] = []
+        for kwargs in (
+            {"headless": headless, "args": launch_args},
+            {"headless": headless, "channel": "msedge", "args": launch_args},
+            {"headless": headless, "channel": "chrome", "args": launch_args},
+        ):
+            try:
+                self._browser = self._pw.chromium.launch(**kwargs)
+                return self._browser
+            except Exception as exc:  # noqa: BLE001
+                errors.append(str(exc))
+
+        raise RuntimeError(
+            "Unable to launch Chromium/Edge/Chrome via Playwright. "
+            "Run `python -m playwright install chromium` in backend. "
+            f"Details: {' | '.join(errors)}"
+        )
+
+    def get_page(self, run_id: str, worker: str) -> Any:
+        key = (run_id, worker)
+        entry = self._pages.get(key)
+        if entry is not None:
+            page = entry["page"]
+            if not page.is_closed():
+                return page
+
+        browser = self._ensure_browser()
+        context = browser.new_context(
+            viewport={"width": VIEWPORT_WIDTH, "height": VIEWPORT_HEIGHT},
+            user_agent=(
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                "AppleWebKit/537.36 (KHTML, like Gecko) "
+                "Chrome/131.0.0.0 Safari/537.36"
+            ),
+        )
+        page = context.new_page()
+        page.set_default_timeout(15000)
+        self._pages[key] = {"context": context, "page": page}
+        return page
+
+    def close_worker(self, run_id: str, worker: Optional[str] = None) -> int:
+        closed = 0
+        keys = [
+            k
+            for k in list(self._pages.keys())
+            if k[0] == run_id and (worker is None or k[1] == worker)
+        ]
+        for key in keys:
+            entry = self._pages.pop(key, None)
+            if entry:
+                try:
+                    entry["context"].close()
+                except Exception:  # noqa: BLE001
+                    pass
+                closed += 1
+        return closed
+
+    def _loop(self) -> None:
+        while True:
+            fn, fut = self._queue.get()
+            if fut.cancelled():
+                continue
+            try:
+                res = fn()
+                fut.set_result(res)
+            except Exception as exc:  # noqa: BLE001
+                fut.set_exception(exc)
+
+    def submit(self, fn: Callable[[], Any], timeout: float = 45.0) -> Any:
+        self._ensure_thread()
+        fut: concurrent.futures.Future = concurrent.futures.Future()
+        self._queue.put((fn, fut))
+        return fut.result(timeout=timeout)
+
+
+_PW_THREAD = _PlaywrightWorkerThread()
+
+
+def _capture_screenshot_data_url(page: Any, full_page: bool = False) -> str:
+    raw = page.screenshot(type="jpeg", quality=70, full_page=full_page)
+    encoded = base64.b64encode(raw).decode("ascii")
+    return f"data:image/jpeg;base64,{encoded}"
+
+
+def _locate_target(page: Any, selector: str = "", text: str = "") -> tuple[Any, float, float]:
+    """Resolve a Playwright locator and return (locator, center_x, center_y)."""
+    locator = None
+    if selector:
+        locator = page.locator(selector).first
+    elif text:
+        locator = page.get_by_text(text, exact=False).first
+
+    if locator is None:
+        return None, VIEWPORT_WIDTH / 2.0, VIEWPORT_HEIGHT / 2.0
+
+    try:
+        locator.scroll_into_view_if_needed(timeout=3000)
+    except Exception:  # noqa: BLE001
+        pass
+
+    box = None
+    try:
+        box = locator.bounding_box(timeout=3000)
+    except Exception:  # noqa: BLE001
+        box = None
+
+    if box:
+        cx = box["x"] + box["width"] / 2.0
+        cy = box["y"] + box["height"] / 2.0
+        return locator, cx, cy
+    return locator, VIEWPORT_WIDTH / 2.0, VIEWPORT_HEIGHT / 2.0
+
+
+def execute_browser_tool(
+    tool: str,
+    args: dict[str, Any],
+    *,
+    run_id: str,
+    worker: str = "Agent-A",
+    log_fn: Optional[Callable[[str, str], None]] = None,
+) -> str:
+    """Execute a Playwright browser MCP tool synchronously via the dedicated worker thread."""
+    normalized_tool = tool.lower().replace("playwright_", "browser_")
+    target_worker = str(args.get("worker") or worker or "Agent-A")
+    init_browser_session(run_id, max_agents=3)
+
+    def _emit(msg: str) -> None:
+        if log_fn:
+            log_fn(run_id, msg)
+
+    def _run_on_thread() -> str:
+        if normalized_tool == "browser_close":
+            target = args.get("worker")
+            closed = _PW_THREAD.close_worker(run_id, str(target) if target else None)
+            update_worker_cursor(
+                run_id,
+                target_worker,
+                "done",
+                "Closed browser context",
+                active=False,
+                browser_used=True,
+            )
+            _emit(f"[BROWSER] {target_worker} closed {closed} browser context(s)")
+            return f"Closed {closed} browser context(s)."
+
+        page = _PW_THREAD.get_page(run_id, target_worker)
+
+        if normalized_tool == "browser_navigate":
+            url = _normalize_url(str(args.get("url", "")))
+            wait_until = str(args.get("wait_until", "domcontentloaded"))
+            if wait_until not in ("load", "domcontentloaded", "networkidle", "commit"):
+                wait_until = "domcontentloaded"
+
+            update_worker_cursor(
+                run_id,
+                target_worker,
+                "navigate",
+                url,
+                x=VIEWPORT_WIDTH * 0.45,
+                y=56.0,
+                url=url,
+                active=True,
+                increment_click=True,
+                browser_used=True,
+            )
+            page.goto(url, wait_until=wait_until, timeout=25000)
+            time.sleep(0.25)
+            title = page.title() or page.url
+            shot = _capture_screenshot_data_url(page)
+            update_worker_cursor(
+                run_id,
+                target_worker,
+                "navigate",
+                page.url,
+                x=VIEWPORT_WIDTH * 0.5,
+                y=VIEWPORT_HEIGHT * 0.35,
+                url=page.url,
+                title=title,
+                screenshot=shot,
+                active=True,
+                browser_used=True,
+            )
+            _emit(f"[BROWSER] {target_worker} navigated to {page.url} (title: {title[:60]})")
+
+            snippet = page.evaluate(
+                "() => (document.body?.innerText || '').replace(/\\s+/g, ' ').trim().slice(0, 1200)"
+            )
+            return (
+                f"Navigated {target_worker} to {page.url}\n"
+                f"Title: {title}\n"
+                f"Viewport: {VIEWPORT_WIDTH}x{VIEWPORT_HEIGHT}\n"
+                f"Text Preview:\n{snippet}"
+            )
+
+        if normalized_tool == "browser_click":
+            selector = str(args.get("selector", "")).strip()
+            text = str(args.get("text", "")).strip()
+            explicit_x = args.get("x")
+            explicit_y = args.get("y")
+
+            if explicit_x is not None and explicit_y is not None:
+                cx, cy = float(explicit_x), float(explicit_y)
+                page.mouse.move(cx, cy)
+                page.mouse.click(cx, cy)
+                target_desc = f"({int(cx)}, {int(cy)})"
+            else:
+                if not selector and not text:
+                    return "Error: browser_click requires `selector`, `text`, or `x` & `y`."
+                locator, cx, cy = _locate_target(page, selector=selector, text=text)
+                page.mouse.move(cx, cy)
+                if locator is not None:
+                    locator.click(timeout=10000)
+                else:
+                    page.mouse.click(cx, cy)
+                target_desc = selector or f'text="{text}"'
+
+            time.sleep(0.25)
+            title = page.title() or page.url
+            shot = _capture_screenshot_data_url(page)
+            update_worker_cursor(
+                run_id,
+                target_worker,
+                "click",
+                target_desc,
+                x=cx,
+                y=cy,
+                url=page.url,
+                title=title,
+                screenshot=shot,
+                active=True,
+                increment_click=True,
+                browser_used=True,
+            )
+            _emit(f"[BROWSER] {target_worker} clicked {target_desc} at ({int(cx)}, {int(cy)})")
+            return f"{target_worker} clicked {target_desc} at ({int(cx)}, {int(cy)}). Current URL: {page.url} (Title: {title})"
+
+        if normalized_tool == "browser_type":
+            selector = str(args.get("selector", "")).strip()
+            text_val = str(args.get("text", ""))
+            submit = bool(args.get("submit", False))
+            if not selector:
+                return "Error: browser_type requires `selector`."
+
+            locator, cx, cy = _locate_target(page, selector=selector)
+            page.mouse.move(cx, cy)
+            if locator is not None:
+                locator.click(timeout=10000)
+                locator.fill(text_val, timeout=10000)
+                if submit:
+                    locator.press("Enter")
+                    time.sleep(0.35)
+            time.sleep(0.2)
+            title = page.title() or page.url
+            shot = _capture_screenshot_data_url(page)
+            update_worker_cursor(
+                run_id,
+                target_worker,
+                "type",
+                f'{selector} <- "{text_val[:30]}"',
+                x=cx,
+                y=cy,
+                url=page.url,
+                title=title,
+                screenshot=shot,
+                active=True,
+                increment_click=True,
+                browser_used=True,
+            )
+            _emit(f'[BROWSER] {target_worker} typed into {selector} at ({int(cx)}, {int(cy)})')
+            return f'{target_worker} typed "{text_val}" into {selector} (submit={submit}). URL: {page.url}'
+
+        if normalized_tool == "browser_scroll":
+            direction = str(args.get("direction", "down")).lower()
+            amount = int(args.get("amount", 480))
+            delta_y = -abs(amount) if direction == "up" else abs(amount)
+            cx, cy = VIEWPORT_WIDTH * 0.5, VIEWPORT_HEIGHT * 0.5
+            page.mouse.move(cx, cy)
+            page.mouse.wheel(0, delta_y)
+            time.sleep(0.2)
+            title = page.title() or page.url
+            shot = _capture_screenshot_data_url(page)
+            update_worker_cursor(
+                run_id,
+                target_worker,
+                "scroll",
+                f"{direction} {abs(amount)}px",
+                x=cx,
+                y=cy + (90 if delta_y > 0 else -90),
+                url=page.url,
+                title=title,
+                screenshot=shot,
+                active=True,
+                browser_used=True,
+            )
+            _emit(f"[BROWSER] {target_worker} scrolled {direction} by {abs(amount)}px")
+            return f"{target_worker} scrolled {direction} by {abs(amount)}px on {page.url}"
+
+        if normalized_tool == "browser_extract":
+            selector = str(args.get("selector", "")).strip()
+            include_links = bool(args.get("include_links", True))
+            cx, cy = VIEWPORT_WIDTH * 0.5, VIEWPORT_HEIGHT * 0.45
+
+            if selector:
+                _, cx, cy = _locate_target(page, selector=selector)
+
+            data = page.evaluate(
+                """({ selector, includeLinks }) => {
+                    const root = selector ? document.querySelector(selector) : document.body;
+                    const text = (root?.innerText || '').replace(/\\s+/g, ' ').trim().slice(0, 4000);
+                    const headings = Array.from(document.querySelectorAll('h1,h2,h3'))
+                      .slice(0, 12)
+                      .map(h => `${h.tagName}: ${(h.innerText || '').trim()}`);
+                    const links = includeLinks
+                      ? Array.from(document.querySelectorAll('a[href]'))
+                          .slice(0, 15)
+                          .map(a => ({ text: (a.innerText || '').trim().slice(0, 80), href: a.href }))
+                      : [];
+                    return { url: location.href, title: document.title, headings, text, links };
+                }""",
+                {"selector": selector, "includeLinks": include_links},
+            )
+            shot = _capture_screenshot_data_url(page)
+            update_worker_cursor(
+                run_id,
+                target_worker,
+                "extract",
+                selector or "DOM content",
+                x=cx,
+                y=cy,
+                url=page.url,
+                title=data.get("title") or page.url,
+                screenshot=shot,
+                active=True,
+                browser_used=True,
+            )
+            _emit(f"[BROWSER] {target_worker} extracted DOM content from {page.url}")
+
+            headings_str = "\n".join(f"  - {h}" for h in data.get("headings", []))
+            links_str = "\n".join(
+                f"  - {l.get('text') or '(link)'}: {l.get('href')}"
+                for l in data.get("links", [])
+            )
+            return (
+                f"URL: {data.get('url')}\n"
+                f"Title: {data.get('title')}\n"
+                f"Headings:\n{headings_str or '  (none)'}\n\n"
+                f"Links:\n{links_str or '  (none)'}\n\n"
+                f"Text:\n{data.get('text', '')}"
+            )
+
+        if normalized_tool == "browser_screenshot":
+            full_page = bool(args.get("full_page", False))
+            title = page.title() or page.url
+            shot = _capture_screenshot_data_url(page, full_page=full_page)
+            update_worker_cursor(
+                run_id,
+                target_worker,
+                "screenshot",
+                page.url,
+                url=page.url,
+                title=title,
+                screenshot=shot,
+                active=True,
+                browser_used=True,
+            )
+            _emit(f"[BROWSER] {target_worker} captured viewport screenshot of {page.url}")
+            return f"Captured live screenshot for {target_worker} at {page.url} ({VIEWPORT_WIDTH}x{VIEWPORT_HEIGHT})."
+
+        return f"Unsupported browser tool: {tool}"
+
+    try:
+        return _PW_THREAD.submit(_run_on_thread, timeout=45.0)
+    except Exception as exc:  # noqa: BLE001
+        update_worker_cursor(
+            run_id,
+            target_worker,
+            "error",
+            str(exc)[:100],
+            active=False,
+            browser_used=True,
+        )
+        _emit(f"[BROWSER] {target_worker} error: {exc}")
+        return f"Browser tool `{tool}` error: {exc}"

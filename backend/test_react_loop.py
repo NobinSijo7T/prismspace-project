@@ -8,7 +8,7 @@ hallucination and properly executes multi-turn tool loops.
 
 Run with: python test_react_loop.py
 
-Note: This is a standalone test that doesn't require hive_api dependencies.
+Note: This is a standalone test that doesn't require muliti-agent dependencies.
 For full integration tests, ensure all dependencies are installed first.
 """
 
@@ -310,7 +310,7 @@ def run_all_tests():
         print("  ✓ ReAct pattern compliance (no hallucination)")
         print("\nNext steps:")
         print("  1. Install dependencies: pip install -r requirements.txt")
-        print("  2. Run the backend: python hive_api.py")
+        print("  2. Run the backend: python muliti-agent.py")
         print("  3. Test with real LLM calls via the API")
         print("  4. Monitor logs for iteration counts and tool execution")
         print("\nReferences:")

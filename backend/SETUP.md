@@ -1,7 +1,7 @@
 # 🐝 Hive Backend — Setup & Agent API Guide
 
 > **Project:** PrismSpace Web — `backend/`  
-> **FastAPI bridge:** `hive_api.py` → runs on `http://localhost:7433`  
+> **FastAPI bridge:** `muliti-agent.py` → runs on `http://localhost:7433`  
 > **Frontend proxy:** Next.js routes at `/api/agent-swarm/**` → proxies to `localhost:7433`  
 > **Hive runtime:** `backend/hive/` (aden-hive/hive repo)
 
@@ -57,7 +57,7 @@ prismspace-web/
 │           │       ├── approve/route.ts
 │           │       └── logs/route.ts
 ├── backend/
-│   ├── hive_api.py               ← FastAPI bridge (port 7433)
+│   ├── muliti-agent.py               ← FastAPI bridge (port 7433)
 │   ├── requirements.txt          ← Python deps for the bridge
 │   ├── start.ps1                 ← One-click startup script (Windows)
 │   ├── .env                      ← 🔑 YOUR API KEYS GO HERE (create this)
@@ -133,7 +133,7 @@ TOGETHER_API_KEY=...
 
 ## 4. Step 2 — Start the Hive Bridge (FastAPI)
 
-The bridge is the FastAPI server in `hive_api.py` that the Next.js frontend talks to.
+The bridge is the FastAPI server in `muliti-agent.py` that the Next.js frontend talks to.
 
 ### Option A — One-click (Recommended)
 
@@ -165,10 +165,10 @@ python -m venv .venv
 pip install -r requirements.txt
 
 # 5. Start the server (development mode with auto-reload)
-python hive_api.py
+python muliti-agent.py
 
 # OR production mode:
-uvicorn hive_api:app --host 0.0.0.0 --port 7433
+uvicorn muliti-agent:app --host 0.0.0.0 --port 7433
 ```
 
 ### Verify the bridge is running
@@ -248,7 +248,7 @@ Hive uses **LiteLLM** internally — it supports 100+ models. Use these model st
 
 | Model string | Description |
 |---|---|
-| `gpt-4o` | GPT-4o (default in hive_api.py) |
+| `gpt-4o` | GPT-4o (default in muliti-agent.py) |
 | `gpt-4o-mini` | Faster, cheaper |
 | `gpt-4.1` | GPT-4.1 |
 | `gpt-4.1-nano` | Lightweight |
@@ -492,7 +492,7 @@ taskkill /PID <PID-HERE> /F
 - If you changed the port, set `HIVE_API_URL=http://localhost:<port>` in `prismspace-web/.env.local`
 
 ### ❌ API key not being loaded
-- The `.env` file must be in `backend/` (same directory as `hive_api.py`)
+- The `.env` file must be in `backend/` (same directory as `muliti-agent.py`)
 - No spaces around `=` in the `.env` file: `GROQ_API_KEY=gsk_...` ✅
 - Verify `python-dotenv` is installed: `pip show python-dotenv`
 

@@ -1,0 +1,28 @@
+{
+  "base_model": "model\\datasets\\Qwen2.5-1.5B",
+  "train_pairs": 2000,
+  "eval_pairs": 500,
+  "max_length": 128,
+  "epochs": 2.0,
+  "beta": 0.1,
+  "lora_rank": 8,
+  "effective_batch_size": 4,
+  "evaluation": {
+    "eval_loss": NaN,
+    "eval_runtime": 356.7857,
+    "eval_samples_per_second": 1.401,
+    "eval_steps_per_second": 1.401,
+    "eval_rewards/chosen": NaN,
+    "eval_rewards/rejected": NaN,
+    "eval_rewards/accuracies": 91.0,
+    "eval_rewards/margins": NaN,
+    "eval_logps/rejected": NaN,
+    "eval_logps/chosen": NaN,
+    "eval_logits/rejected": NaN,
+    "eval_logits/chosen": NaN,
+    "eval_nll_loss": NaN,
+    "eval_log_odds_ratio": NaN,
+    "eval_log_odds_chosen": NaN,
+    "epoch": 2.0
+  }
+}

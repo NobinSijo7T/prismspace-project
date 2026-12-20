@@ -2,7 +2,7 @@
 
 ## What Changed?
 
-Your `hive_api.py` has been upgraded with a **strict ReAct (Reason → Act → STOP → Observe) pattern** that completely prevents LLM hallucination of tool execution results.
+Your `muliti-agent.py` has been upgraded with a **strict ReAct (Reason → Act → STOP → Observe) pattern** that completely prevents LLM hallucination of tool execution results.
 
 ---
 
@@ -48,7 +48,7 @@ Reality: Tool was actually executed. LLM used real results.
 
 ## Files Modified
 
-### 1. `hive_api.py`
+### 1. `muliti-agent.py`
 - **System prompt redesigned** with strict ReAct protocol
 - **Stop sequences added** to all LLM providers
 - **`_tool_use_loop` completely rewritten** with multi-turn support
@@ -118,7 +118,7 @@ Reality: Tool was actually executed. LLM used real results.
 ### 1. Verify Installation ✅
 ```bash
 cd backend
-python -m py_compile hive_api.py
+python -m py_compile muliti-agent.py
 # No output = success ✅
 ```
 
@@ -130,7 +130,7 @@ python test_react_loop.py
 
 ### 3. Start Backend ✅
 ```bash
-python hive_api.py
+python muliti-agent.py
 # Server starts on http://localhost:7433
 ```
 
@@ -316,7 +316,7 @@ After deploying, verify:
 
 ```
 📁 backend/
-├── 📄 hive_api.py                     ← Modified (ReAct implementation)
+├── 📄 muliti-agent.py                     ← Modified (ReAct implementation)
 ├── 📄 test_react_loop.py              ← New (test suite)
 │
 ├── 📄 README_REACT_UPDATE.md          ← You are here (overview)
@@ -356,7 +356,7 @@ POST /api/agents
 {
   "id": "agent-123",
   "status": "completed",
-  "result": "Found 8 TODO comments across 3 Python files:\n\n1. hive_api.py:45 - TODO: Add caching...\n2. ...",
+  "result": "Found 8 TODO comments across 3 Python files:\n\n1. muliti-agent.py:45 - TODO: Add caching...\n2. ...",
   "iterations": 3
 }
 ```
@@ -369,7 +369,7 @@ POST /api/agents
 
 ### Immediate (Now):
 1. Run `python test_react_loop.py` ✅
-2. Start backend: `python hive_api.py` ✅
+2. Start backend: `python muliti-agent.py` ✅
 3. Test with API call ✅
 4. Verify logs show iterations ✅
 

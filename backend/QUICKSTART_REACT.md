@@ -5,7 +5,7 @@
 ### 1. Verify Code Compiles
 ```bash
 cd backend
-python -m py_compile hive_api.py
+python -m py_compile muliti-agent.py
 ```
 Expected: No output = success ✅
 
@@ -21,7 +21,7 @@ Expected: All tests pass ✅
 pip install fastapi uvicorn python-dotenv groq openai anthropic
 
 # Start server
-python hive_api.py
+python muliti-agent.py
 ```
 Expected: Server starts on port 7433 ✅
 
@@ -69,7 +69,7 @@ curl -X POST http://localhost:7433/api/agents \
 curl -X POST http://localhost:7433/api/agents \
   -H "Content-Type: application/json" \
   -d '{
-    "objective": "Find the hive_api.py file, then tell me how many lines it has",
+    "objective": "Find the muliti-agent.py file, then tell me how many lines it has",
     "model": "gpt-4",
     "provider": "openai",
     "max_agents": 1,
@@ -78,7 +78,7 @@ curl -X POST http://localhost:7433/api/agents \
 ```
 
 **What Should Happen:**
-1. **Iteration 1:** LLM calls `search_files` to find hive_api.py
+1. **Iteration 1:** LLM calls `search_files` to find muliti-agent.py
 2. **Iteration 2:** LLM calls `read_file` to read the file
 3. **Iteration 3:** LLM counts lines and provides answer
 4. Each step receives **real data** before continuing
@@ -124,7 +124,7 @@ curl -X POST http://localhost:7433/api/agents \
 ```
 Agent Response:
 "I have successfully searched the directory and found 5 Python files:
-hive_api.py, test_react.py, utils.py, config.py, and main.py"
+muliti-agent.py, test_react.py, utils.py, config.py, and main.py"
 
 Logs:
 [No tool execution logs - the model just made up the file names]
@@ -134,7 +134,7 @@ Logs:
 ```
 Agent Response:
 "I found 5 Python files in the directory:
-hive_api.py, test_react_loop.py, __init__.py"
+muliti-agent.py, test_react_loop.py, __init__.py"
 
 Logs:
 [HH:MM:SS] 🔧 Iteration 1: Detected 1 tool call(s)
@@ -170,7 +170,7 @@ Logs:
 
 ### Enable Verbose Logging
 
-In `hive_api.py`, the `_log()` function already provides detailed output. To see it in real-time, watch the agent logs endpoint:
+In `muliti-agent.py`, the `_log()` function already provides detailed output. To see it in real-time, watch the agent logs endpoint:
 
 ```bash
 # Get agent ID from create response
@@ -216,7 +216,7 @@ print(f"Conversation history length: {len(conversation_history)}")
 
 ### Adjust Max Iterations
 
-In `hive_api.py`, find `_tool_use_loop`:
+In `muliti-agent.py`, find `_tool_use_loop`:
 ```python
 async def _tool_use_loop(
     agent_id: str,
@@ -315,7 +315,7 @@ After testing, verify these behaviors:
 Add this to enable detailed debugging:
 
 ```python
-# In hive_api.py, at the top
+# In muliti-agent.py, at the top
 import logging
 logging.basicConfig(level=logging.DEBUG)
 ```

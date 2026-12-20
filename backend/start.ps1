@@ -1,4 +1,4 @@
-# Copyright 2026 Prism AI Labs.
+﻿# Copyright 2026 Prism AI Labs.
 # SPDX-License-Identifier: Apache-2.0
 # Hive Backend Startup Script (PowerShell)
 # Run from the prismspace-web root:  .\backend\start.ps1
@@ -62,4 +62,4 @@ Write-Host "     Press Ctrl+C to stop" -ForegroundColor Gray
 Write-Host ""
 
 Set-Location $ScriptDir
-& $python hive_api.py
+& $python muliti-agent.py

@@ -95,7 +95,7 @@ After this fix, re-run the comprehensive test:
 Use the Filesystem Agent to perform the following sequence of tasks in the backend directory:
 1. List the directory tree for backend (max depth 1)
 2. Search for all Python files (*.py) in the backend directory
-3. Read the first 20 lines of hive_api.py
+3. Read the first 20 lines of muliti-agent.py
 4. Create a new directory called test_workspace inside backend
 5. Write a new file at test_workspace/demo.txt with content
 6. Get the file metadata for demo.txt
@@ -126,7 +126,7 @@ Use the Filesystem Agent to perform the following sequence of tasks in the backe
 
 ## Files Modified
 
-- **`hive_api.py`**
+- **`muliti-agent.py`**
   - Added `HIVE_BACKEND_DIR` constant (line ~75)
   - Added `_resolve_path()` helper function (line ~77-116)
   - Updated 7 tool functions to use smart path resolution
