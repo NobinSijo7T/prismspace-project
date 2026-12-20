@@ -47,17 +47,34 @@ from browser_agent import (
     get_browser_state,
     init_browser_session,
     mark_browser_run_finished,
+    shutdown_browser_engine,
     update_worker_cursor,
 )
 
 # ML Model Inference
 try:
-    from model_inference import analyze_request as _ml_analyze, get_status as _ml_status
+    from model_inference import (
+        analyze_request as _ml_analyze,
+        get_status as _ml_status,
+        plan_swarm_tasks as _plan_swarm_tasks,
+    )
     _ML_AVAILABLE = True
 except ImportError:
     _ML_AVAILABLE = False
     def _ml_analyze(text): return None
     def _ml_status(): return {"loaded": False, "models_count": 0, "models": []}
+    def _plan_swarm_tasks(objective, max_agents=3):
+        return {
+            "tab_mode": "separate_tabs" if max_agents >= 2 else "same_tab",
+            "reason": "Semantic planner unavailable; using default worker layout.",
+            "urls": [],
+            "clauses": [objective],
+            "assignments": [
+                {"worker": f"Agent-{chr(65 + i)}", "role": ["Navigator", "Analyst", "Verifier"][i], "subtask": objective, "target_url": None, "tab_id": "shared-tab" if max_agents == 1 else f"Agent-{chr(65 + i)}", "tab_label": "Shared Tab" if max_agents == 1 else f"Tab {i + 1}"}
+                for i in range(max(1, min(3, max_agents)))
+            ],
+            "semantic_model": {"backend": "fallback", "index_vectors": 0},
+        }
 
 # Per-user Gmail OAuth (multi-user MCP)
 try:
@@ -613,6 +630,7 @@ def _build_system_prompt(worker_role: Optional[str] = None) -> str:
                     base += "- `browser_extract(selector?, include_links?)` — Extract page title, headings, links, and visible text\n"
                     base += "- `browser_screenshot(full_page?)` — Capture a fresh screenshot of the current page\n"
                     base += "- `browser_close()` — Close this agent's browser tab when finished\n"
+                    base += "Tip: When asked to search or research a topic without an explicit URL, navigate via `browser_navigate` to `https://duckduckgo.com/?q=<query>` or the relevant official website/docs URL, then call `browser_extract`.\n"
 
 
                 base += "\n"
@@ -2311,8 +2329,30 @@ async def _run_hive_agent(agent_id: str, request: CreateAgentRequest) -> None:
     started = time.perf_counter()
 
     try:
-        init_browser_session(agent_id, max_agents=request.max_agents)
+        semantic_plan = await asyncio.to_thread(
+            _plan_swarm_tasks, request.objective, request.max_agents
+        )
+        tab_mode = semantic_plan.get("tab_mode", "separate_tabs")
+        tab_reason = semantic_plan.get("reason", "")
+        assignments_by_worker = {
+            a["worker"]: a for a in semantic_plan.get("assignments", [])
+        }
+        agent["semantic_plan"] = semantic_plan
+
+        init_browser_session(
+            agent_id,
+            max_agents=request.max_agents,
+            tab_mode=tab_mode,
+            tab_reason=tab_reason,
+            semantic_plan=semantic_plan,
+        )
         _log(agent_id, f"Initialising Hive runtime ({request.provider}/{request.model})")
+        sem_meta = semantic_plan.get("semantic_model", {})
+        _log(
+            agent_id,
+            f"🧭 Semantic Model ({sem_meta.get('backend', 'faiss')}, "
+            f"{sem_meta.get('index_vectors', 0)} vectors) → mode={tab_mode} | {tab_reason}",
+        )
         await asyncio.sleep(0.05)
 
         # --- Planning phase ---
@@ -2326,7 +2366,9 @@ async def _run_hive_agent(agent_id: str, request: CreateAgentRequest) -> None:
         agent["selected_agents"] = sub_agents
         for i, sa in enumerate(sub_agents):
             w_prov, w_model, _ = _resolve_worker_llm(i, request)
-            _log(agent_id, f"   -> {sa} ready ({w_prov}/{w_model})")
+            subtask_preview = (assignments_by_worker.get(sa, {}).get("subtask") or "")[:72]
+            tab_label = assignments_by_worker.get(sa, {}).get("tab_label", "")
+            _log(agent_id, f"   -> {sa} [{tab_label}] ready ({w_prov}/{w_model}) :: {subtask_preview}")
             await asyncio.sleep(0.02)
 
         # --- Running phase ---
@@ -2369,7 +2411,7 @@ async def _run_hive_agent(agent_id: str, request: CreateAgentRequest) -> None:
             _log(agent_id, f"Received response from {request.provider} ({len(result_text)} chars)")
             result_text = await _tool_use_loop(agent_id, result_text, request, worker="Agent-A")
         else:
-            # --- Multi-agent coordinated swarm (2-3 agents with shared browser + MCP) ---
+            # --- Multi-agent coordinated swarm driven by semantic_mode plan ---
             needs_tools = bool(
                 re.search(
                     r"\b(http|https|www\.|browser|playwright|navigate|click|scrape|crawl|screenshot|extract|search|file|read|write|git|github|figma|gmail|sql|sqlite|memory|terminal|run|check|inspect)\b",
@@ -2379,90 +2421,183 @@ async def _run_hive_agent(agent_id: str, request: CreateAgentRequest) -> None:
             )
             require_tool_for_workers = 1 if needs_tools else 0
 
-            # Extract any URLs in the objective so concurrent tabs can target distinct pages
-            found_urls = re.findall(r"https?://[^\s,)>\"']+", request.objective, re.IGNORECASE)
-            url_a_hint = f"\nAssigned Tab 1 URL: {found_urls[0]}" if len(found_urls) >= 1 else ""
-            url_b_hint = (
-                f"\nAssigned Tab 2 URL: {found_urls[1]}"
-                if len(found_urls) >= 2
-                else (f"\nAssigned Tab 2 URL: {found_urls[0]}" if len(found_urls) == 1 else "")
-            )
+            plan_a = assignments_by_worker.get("Agent-A", {})
+            plan_b = assignments_by_worker.get("Agent-B", {})
+            plan_c = assignments_by_worker.get("Agent-C", {})
 
-            _log(agent_id, "Launching Agent-A (Tab 1) and Agent-B (Tab 2) concurrently...")
+            subtask_a = plan_a.get("subtask") or request.objective
+            subtask_b = plan_b.get("subtask") or request.objective
+            subtask_c = plan_c.get("subtask") or "Verify findings and synthesize final answer."
 
-            # Run Worker A (Tab 1) and Worker B (Tab 2) in parallel!
-            out_a, out_b = await asyncio.gather(
-                _run_worker_react(
+            url_a = plan_a.get("target_url")
+            url_b = plan_b.get("target_url")
+            url_a_hint = f"\nAssigned URL: {url_a}" if url_a else ""
+            url_b_hint = f"\nAssigned URL: {url_b}" if url_b else ""
+
+            if tab_mode == "same_tab":
+                _log(agent_id, "Running Agent-A → Agent-B → Agent-C collaboratively in the SAME shared browser tab...")
+
+                out_a = await _run_worker_react(
                     agent_id,
                     request,
                     worker="Agent-A",
                     role_title="Navigator",
                     role_instructions=(
-                        "You own Browser Tab 1 (`Agent-A`). Work independently in your own browser tab. "
-                        "If the task involves a URL or website, use `browser_navigate`, `browser_click`, "
-                        "`browser_type`, or `browser_screenshot` to load and inspect your assigned page. "
-                        "Otherwise use the relevant MCP/workspace tools."
+                        "You share a SINGLE browser tab (`shared-tab`) with your peer agents. "
+                        "Perform your assigned initial step first (e.g. `browser_navigate` to the target URL or `https://duckduckgo.com/?q=<query>` for web searches, `browser_type`, or `browser_click`) "
+                        "so the shared page is left in the right state for Agent-B."
                     ),
                     worker_objective=(
-                        f"Primary Objective: {request.objective}{url_a_hint}\n\n"
-                        "As Agent-A (Navigator in Browser Tab 1), perform your navigation/interaction/inspection work and report exact observed facts."
+                        f"Primary Objective: {request.objective}{url_a_hint}\n"
+                        f"Your Assigned Subtask (Agent-A): {subtask_a}\n\n"
+                        "Execute your step in the shared browser tab and report exact observed facts."
                     ),
                     worker_index=0,
                     max_iterations=5,
                     max_correction_attempts=require_tool_for_workers,
-                ),
-                _run_worker_react(
+                )
+
+                shared_state = get_browser_state(agent_id)
+                shared_url = shared_state.get("active_url", "about:blank")
+                shared_url_hint = (
+                    f"\nShared Tab Current URL: {shared_url}"
+                    if shared_url and shared_url != "about:blank"
+                    else url_b_hint
+                )
+
+                out_b = await _run_worker_react(
                     agent_id,
                     request,
                     worker="Agent-B",
                     role_title="Analyst",
                     role_instructions=(
-                        "You own Browser Tab 2 (`Agent-B`). Work concurrently in your own isolated browser tab. "
-                        "Use `browser_navigate`, `browser_extract`, `browser_scroll`, and MCP tools "
-                        "(`set_memory`, `write_query`, `github_*`, `figma_*`, `read_file`) to analyze your assigned page or task."
+                        "You share the SAME browser tab (`shared-tab`) that Agent-A already opened. "
+                        "Do NOT assume a blank tab — interact directly with the active page (`browser_extract`, `browser_click`, `browser_scroll`) "
+                        "and run any needed MCP tools (`set_memory`, `write_query`, `github_*`, `figma_*`, `read_file`)."
                     ),
                     worker_objective=(
-                        f"Primary Objective: {request.objective}{url_b_hint}\n\n"
-                        "As Agent-B (Analyst in Browser Tab 2), open your assigned URL (or research via MCP tools) in your own tab, extract structured details, and report exact findings."
+                        f"Primary Objective: {request.objective}{shared_url_hint}\n"
+                        f"Your Assigned Subtask (Agent-B): {subtask_b}\n\n"
+                        f"Agent-A (Navigator) completed in this shared tab:\n{out_a[:3000]}\n\n"
+                        "Continue working in this same browser tab / MCP tools and report your exact findings."
                     ),
                     worker_index=1,
                     max_iterations=5,
-                    max_correction_attempts=require_tool_for_workers,
-                ),
-            )
-
-            if request.max_agents >= 3:
-                b_state = get_browser_state(agent_id)
-                active_urls = [
-                    f"{w_id}: {w_data.get('url')}"
-                    for w_id, w_data in (b_state.get("workers") or {}).items()
-                    if w_data.get("url") and w_data.get("url") != "about:blank"
-                ]
-                url_hint = ("\nActive Tab URLs:\n- " + "\n- ".join(active_urls)) if active_urls else ""
-
-                # Worker C: Tab 3 Verifier & Final Synthesizer
-                result_text = await _run_worker_react(
-                    agent_id,
-                    request,
-                    worker="Agent-C",
-                    role_title="Verifier",
-                    role_instructions=(
-                        "You own Browser Tab 3 (`Agent-C`). Your job is verification and final synthesis. "
-                        "If webpages were inspected, you may optionally call `browser_navigate` + `browser_screenshot` or `get_memory` "
-                        "in your own tab to verify key details, then produce a clear, accurate final answer combining Agent-A and Agent-B's real results."
-                    ),
-                    worker_objective=(
-                        f"Primary Objective: {request.objective}{url_hint}\n\n"
-                        f"## Agent-A (Tab 1 · Navigator) Output\n{out_a[:3000]}\n\n"
-                        f"## Agent-B (Tab 2 · Analyst) Output\n{out_b[:3000]}\n\n"
-                        "As Agent-C (Verifier in Tab 3), verify any critical details if needed and synthesize the complete final answer."
-                    ),
-                    worker_index=2,
-                    max_iterations=4,
                     max_correction_attempts=0,
                 )
+
+                if request.max_agents >= 3:
+                    shared_state = get_browser_state(agent_id)
+                    shared_url = shared_state.get("active_url", "about:blank")
+                    shared_url_hint = (
+                        f"\nShared Tab Current URL: {shared_url}"
+                        if shared_url and shared_url != "about:blank"
+                        else ""
+                    )
+
+                    result_text = await _run_worker_react(
+                        agent_id,
+                        request,
+                        worker="Agent-C",
+                        role_title="Verifier",
+                        role_instructions=(
+                            "You share the SAME browser tab (`shared-tab`). "
+                            "Optionally call `browser_screenshot` or `browser_extract` on the active shared page to verify details, "
+                            "then synthesize the complete final answer combining Agent-A and Agent-B's real results."
+                        ),
+                        worker_objective=(
+                            f"Primary Objective: {request.objective}{shared_url_hint}\n"
+                            f"Your Assigned Subtask (Agent-C): {subtask_c}\n\n"
+                            f"## Agent-A (Navigator) Output\n{out_a[:3000]}\n\n"
+                            f"## Agent-B (Analyst) Output\n{out_b[:3000]}\n\n"
+                            "Verify on the shared tab if needed and synthesize the complete final answer."
+                        ),
+                        worker_index=2,
+                        max_iterations=4,
+                        max_correction_attempts=0,
+                    )
+                else:
+                    result_text = f"### Agent-A (Shared Tab · Navigator)\n{out_a}\n\n### Agent-B (Shared Tab · Analyst)\n{out_b}"
             else:
-                result_text = f"### Agent-A (Tab 1 · Navigator)\n{out_a}\n\n### Agent-B (Tab 2 · Analyst)\n{out_b}"
+                _log(agent_id, "Launching Agent-A (Tab 1) and Agent-B (Tab 2) concurrently in separate browser tabs...")
+
+                # Run Worker A (Tab 1) and Worker B (Tab 2) in parallel in separate tabs!
+                out_a, out_b = await asyncio.gather(
+                    _run_worker_react(
+                        agent_id,
+                        request,
+                        worker="Agent-A",
+                        role_title="Navigator",
+                        role_instructions=(
+                            "You own Browser Tab 1 (`Agent-A`). Work independently in your own isolated browser tab. "
+                            "If your subtask involves a URL, website, or web search/research (even without an explicit URL), "
+                            "use `browser_navigate` (e.g. target URL or `https://duckduckgo.com/?q=<query>`), `browser_click`, "
+                            "`browser_extract`, or `browser_screenshot` to inspect real web results. "
+                            "Otherwise use the relevant MCP/workspace tools."
+                        ),
+                        worker_objective=(
+                            f"Primary Objective: {request.objective}{url_a_hint}\n"
+                            f"Your Assigned Subtask (Tab 1 · Agent-A): {subtask_a}\n\n"
+                            "Perform your assigned subtask in Browser Tab 1 and report exact observed facts."
+                        ),
+                        worker_index=0,
+                        max_iterations=5,
+                        max_correction_attempts=require_tool_for_workers,
+                    ),
+                    _run_worker_react(
+                        agent_id,
+                        request,
+                        worker="Agent-B",
+                        role_title="Analyst",
+                        role_instructions=(
+                            "You own Browser Tab 2 (`Agent-B`). Work concurrently in your own isolated browser tab. "
+                            "Use `browser_navigate`, `browser_extract`, `browser_scroll`, and MCP tools "
+                            "(`set_memory`, `write_query`, `github_*`, `figma_*`, `read_file`) to complete your assigned subtask."
+                        ),
+                        worker_objective=(
+                            f"Primary Objective: {request.objective}{url_b_hint}\n"
+                            f"Your Assigned Subtask (Tab 2 · Agent-B): {subtask_b}\n\n"
+                            "Perform your assigned subtask in Browser Tab 2 and report exact findings."
+                        ),
+                        worker_index=1,
+                        max_iterations=5,
+                        max_correction_attempts=require_tool_for_workers,
+                    ),
+                )
+
+                if request.max_agents >= 3:
+                    b_state = get_browser_state(agent_id)
+                    active_urls = [
+                        f"{w_id}: {w_data.get('url')}"
+                        for w_id, w_data in (b_state.get("workers") or {}).items()
+                        if w_data.get("url") and w_data.get("url") != "about:blank"
+                    ]
+                    url_hint = ("\nActive Tab URLs:\n- " + "\n- ".join(active_urls)) if active_urls else ""
+
+                    # Worker C: Tab 3 Verifier & Final Synthesizer
+                    result_text = await _run_worker_react(
+                        agent_id,
+                        request,
+                        worker="Agent-C",
+                        role_title="Verifier",
+                        role_instructions=(
+                            "You own Browser Tab 3 (`Agent-C`). Your job is verification and final synthesis. "
+                            "If webpages were inspected, you may optionally call `browser_navigate` + `browser_screenshot` or `get_memory` "
+                            "in Tab 3 to verify key details, then produce a clear, accurate final answer combining Agent-A and Agent-B's real results."
+                        ),
+                        worker_objective=(
+                            f"Primary Objective: {request.objective}{url_hint}\n"
+                            f"Your Assigned Subtask (Tab 3 · Agent-C): {subtask_c}\n\n"
+                            f"## Agent-A (Tab 1 · Navigator) Output\n{out_a[:3000]}\n\n"
+                            f"## Agent-B (Tab 2 · Analyst) Output\n{out_b[:3000]}\n\n"
+                            "Verify any critical details if needed and synthesize the complete final answer."
+                        ),
+                        worker_index=2,
+                        max_iterations=4,
+                        max_correction_attempts=0,
+                    )
+                else:
+                    result_text = f"### Agent-A (Tab 1 · Navigator)\n{out_a}\n\n### Agent-B (Tab 2 · Analyst)\n{out_b}"
 
         _log(agent_id, "Running validation checks...")
         await asyncio.sleep(0.05)
@@ -2868,6 +3003,11 @@ async def gmail_disconnect(body: dict):
     return {"ok": True}
 
 
+@app.on_event("shutdown")
+async def _on_shutdown() -> None:
+    shutdown_browser_engine()
+
+
 # ---------------------------------------------------------------------------
 # Dev entry-point
 # ---------------------------------------------------------------------------
@@ -2875,4 +3015,5 @@ async def gmail_disconnect(body: dict):
 if __name__ == "__main__":
     import uvicorn
 
-    uvicorn.run("muliti-agent:app", host="0.0.0.0", port=7433, reload=True)
+    reload_enabled = os.getenv("PRISM_BACKEND_RELOAD", "false").lower() == "true"
+    uvicorn.run("muliti-agent:app", host="0.0.0.0", port=7433, reload=reload_enabled)

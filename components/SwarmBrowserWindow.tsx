@@ -4,9 +4,10 @@
  */
 'use client';
 
-import { useState, useMemo, useEffect } from 'react';
+import { useState, useMemo, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
+  Brain,
   Globe,
   Layers,
   Lock,
@@ -142,7 +143,6 @@ function AgentCursorOverlay({
       }}
       style={{ transform: 'translate(-4px, -4px)' }}
     >
-      {/* Click / Navigation Ripple */}
       <AnimatePresence>
         {cursor.click_seq > 0 && (
           <motion.span
@@ -160,11 +160,9 @@ function AgentCursorOverlay({
         )}
       </AnimatePresence>
 
-      {/* Pointer Icon */}
       <div className="relative">
         <AgentCursorSvg color={cursor.color} />
 
-        {/* Agent Label + Live Action Pill */}
         <div
           className="absolute left-4 top-3 flex items-center gap-1.5 whitespace-nowrap rounded-full px-2 py-0.5 shadow-lg backdrop-blur-md"
           style={{
@@ -206,8 +204,25 @@ function AgentCursorOverlay({
 }
 
 export function SwarmBrowserWindow({ agent, browserState }: SwarmBrowserWindowProps) {
-  // 'Agent-A' | 'Agent-B' | 'Agent-C' for individual browser tabs, or 'all' for side-by-side split view
-  const [selectedTab, setSelectedTab] = useState<string>('Agent-A');
+  // 'shared-tab' = all active agents collaborate in 1 tab with all cursors visible
+  // 'Agent-A' | 'Agent-B' | 'Agent-C' = focus one agent's isolated browser tab
+  // 'all' = side-by-side split view of all agent tabs
+  const tabMode = browserState?.tab_mode ?? 'separate_tabs';
+  const [selectedTab, setSelectedTab] = useState<string>(
+    tabMode === 'same_tab' ? 'shared-tab' : 'Agent-A',
+  );
+  const manualTabOverrideRef = useRef<string | null>(null);
+
+  // Sync default tab view whenever switching to a different agent run or when semantic planner decides tab_mode
+  useEffect(() => {
+    if (manualTabOverrideRef.current === agent.id) return;
+    setSelectedTab(tabMode === 'same_tab' ? 'shared-tab' : 'Agent-A');
+  }, [agent.id, tabMode]);
+
+  const selectTab = (tabId: string) => {
+    manualTabOverrideRef.current = agent.id;
+    setSelectedTab(tabId);
+  };
 
   const maxAgents = Math.min(3, Math.max(1, agent.max_agents || 3));
   const running = !isTerminal(agent.status);
@@ -219,18 +234,21 @@ export function SwarmBrowserWindow({ agent, browserState }: SwarmBrowserWindowPr
     return DEFAULT_WORKERS.slice(0, maxAgents);
   }, [browserState?.cursors, maxAgents]);
 
-  // Reset to Tab 1 if selectedTab doesn't exist in current run (e.g. 1-agent run)
   useEffect(() => {
-    if (selectedTab !== 'all' && !cursors.some((c: AgentBrowserCursor) => c.id === selectedTab)) {
-      setSelectedTab(cursors[0]?.id ?? 'Agent-A');
+    if (
+      selectedTab !== 'all' &&
+      selectedTab !== 'shared-tab' &&
+      !cursors.some((c: AgentBrowserCursor) => c.id === selectedTab)
+    ) {
+      setSelectedTab(tabMode === 'same_tab' ? 'shared-tab' : (cursors[0]?.id ?? 'Agent-A'));
     }
-  }, [cursors, selectedTab]);
+  }, [cursors, selectedTab, tabMode]);
 
   const viewportWidth = browserState?.viewport?.width || 1280;
   const viewportHeight = browserState?.viewport?.height || 720;
 
   const activeTabCursor = useMemo(() => {
-    if (selectedTab === 'all') {
+    if (selectedTab === 'all' || selectedTab === 'shared-tab') {
       return (
         cursors.find((c: AgentBrowserCursor) => c.id === browserState?.active_worker) ??
         cursors.find((c: AgentBrowserCursor) => c.active) ??
@@ -240,24 +258,33 @@ export function SwarmBrowserWindow({ agent, browserState }: SwarmBrowserWindowPr
     return cursors.find((c: AgentBrowserCursor) => c.id === selectedTab) ?? cursors[0];
   }, [cursors, selectedTab, browserState?.active_worker]);
 
-  // Each agent tab strictly shows its OWN isolated Playwright tab screenshot & URL
-  const displayedScreenshot = activeTabCursor?.screenshot ?? null;
-  const displayedUrl = activeTabCursor?.url || 'about:blank';
-  const displayedTitle = activeTabCursor?.title || `${activeTabCursor?.id ?? 'Agent'} Tab`;
+  const displayedScreenshot =
+    selectedTab === 'shared-tab'
+      ? browserState?.screenshot ?? activeTabCursor?.screenshot ?? null
+      : activeTabCursor?.screenshot ?? null;
+  const displayedUrl =
+    selectedTab === 'shared-tab'
+      ? browserState?.active_url || activeTabCursor?.url || 'about:blank'
+      : activeTabCursor?.url || 'about:blank';
+  const displayedTitle =
+    selectedTab === 'shared-tab'
+      ? browserState?.active_title || 'Shared Multi-Agent Tab'
+      : activeTabCursor?.title || `${activeTabCursor?.id ?? 'Agent'} Tab`;
 
+  const semanticPlan = browserState?.semantic_plan ?? null;
   const events = browserState?.events ?? [];
 
   return (
-    <div className="flex h-full min-h-0 flex-col gap-3 overflow-hidden p-4">
-      {/* ── Chromium-style Browser Chrome + Switchable Agent Tabs ────────── */}
+    <div className="flex h-full min-h-0 flex-col gap-2.5 overflow-hidden p-4">
+      {/* ── Chromium-style Browser Chrome + Semantic Adaptive Tabs ───────── */}
       <div
-        className="overflow-hidden rounded-xl"
+        className="overflow-hidden rounded-xl flex-shrink-0"
         style={{
           border: '1px solid var(--prism-border-card)',
           background: 'rgba(8, 11, 15, 0.94)',
         }}
       >
-        {/* Top Row: Traffic Lights + Real Agent Browser Tabs + All-Tabs View Toggle */}
+        {/* Top Row: Traffic Lights + Adaptive Tab Strip */}
         <div
           className="flex items-center gap-2 px-3 pt-2 pb-0 overflow-x-auto"
           style={{ background: 'rgba(0,0,0,0.45)', borderBottom: '1px solid rgba(255,255,255,0.06)' }}
@@ -268,77 +295,122 @@ export function SwarmBrowserWindow({ agent, browserState }: SwarmBrowserWindowPr
             <span className="size-2.5 rounded-full bg-emerald-400/80" />
           </div>
 
-          {/* Individual Agent Browser Tabs */}
-          <div className="flex min-w-0 flex-1 items-end gap-1" role="tablist" aria-label="Agent browser tabs">
-            {cursors.map((cursor: AgentBrowserCursor, idx: number) => {
-              const isSelected = selectedTab === cursor.id;
-              const tabTitle = formatTabHost(cursor.url, cursor.title, `Tab ${idx + 1}`);
-              return (
-                <button
-                  key={cursor.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={isSelected}
-                  onClick={() => setSelectedTab(cursor.id)}
-                  className="group relative flex min-w-[130px] max-w-[230px] flex-1 items-center gap-2 rounded-t-lg px-3 py-2 text-left transition-all cursor-pointer"
-                  style={{
-                    background: isSelected ? 'rgba(18, 24, 31, 0.98)' : 'rgba(255,255,255,0.02)',
-                    borderTop: isSelected ? `2px solid ${cursor.color}` : '2px solid transparent',
-                    borderLeft: isSelected ? '1px solid rgba(255,255,255,0.09)' : '1px solid transparent',
-                    borderRight: isSelected ? '1px solid rgba(255,255,255,0.09)' : '1px solid transparent',
-                    color: isSelected ? '#fff' : 'rgba(255,255,255,0.55)',
-                  }}
-                >
-                  <span
-                    className={`size-2 rounded-full flex-shrink-0 ${cursor.active ? 'animate-pulse' : ''}`}
-                    style={{
-                      background: cursor.color,
-                      boxShadow: cursor.active ? `0 0 8px ${cursor.color}` : 'none',
-                    }}
-                  />
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1.5">
-                      <span className="font-mono text-[10.5px] font-bold" style={{ color: isSelected ? cursor.color : undefined }}>
-                        {cursor.id}
-                      </span>
-                      <span className="text-[9.5px] text-white/40">· {cursor.role}</span>
-                    </div>
-                    <p className="truncate font-mono text-[9.5px] text-white/60">
-                      {tabTitle}
-                    </p>
-                  </div>
-                  {cursor.action !== 'idle' && (
+          {tabMode === 'same_tab' ? (
+            /* Single Shared Tab Mode (all agents collaborate in 1 tab) */
+            <div className="flex min-w-0 flex-1 items-end gap-1" role="tablist" aria-label="Shared browser tab">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={selectedTab === 'shared-tab'}
+                onClick={() => selectTab('shared-tab')}
+                className="relative flex min-w-[240px] max-w-[380px] items-center gap-2.5 rounded-t-lg px-3.5 py-2 text-left transition-all cursor-pointer"
+                style={{
+                  background: selectedTab === 'shared-tab' ? 'rgba(18, 24, 31, 0.98)' : 'rgba(255,255,255,0.02)',
+                  borderTop: '2px solid #00df81',
+                  borderLeft: '1px solid rgba(255,255,255,0.09)',
+                  borderRight: '1px solid rgba(255,255,255,0.09)',
+                  color: '#fff',
+                }}
+              >
+                <div className="flex -space-x-1 flex-shrink-0">
+                  {cursors.map((c: AgentBrowserCursor) => (
                     <span
-                      className="flex-shrink-0 rounded px-1.5 py-0.5 font-mono text-[8.5px] uppercase"
-                      style={{
-                        background: `${cursor.color}1e`,
-                        color: cursor.color,
-                      }}
-                    >
-                      {cursor.action}
+                      key={c.id}
+                      className={`size-2.5 rounded-full border border-black ${c.active ? 'animate-pulse' : ''}`}
+                      style={{ background: c.color }}
+                    />
+                  ))}
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-1.5">
+                    <span className="font-mono text-[10.5px] font-bold text-[#00df81]">
+                      Shared Tab · {cursors.length} Agents
                     </span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
+                    <span className="text-[9.5px] text-white/45">Collaborative</span>
+                  </div>
+                  <p className="truncate font-mono text-[9.5px] text-white/65">
+                    {formatTabHost(displayedUrl, displayedTitle, 'Shared Page')}
+                  </p>
+                </div>
+              </button>
+            </div>
+          ) : (
+            /* Separate Tabs Mode (each agent owns an isolated tab) */
+            <div className="flex min-w-0 flex-1 items-end gap-1" role="tablist" aria-label="Agent browser tabs">
+              {cursors.map((cursor: AgentBrowserCursor, idx: number) => {
+                const isSelected = selectedTab === cursor.id;
+                const tabTitle = formatTabHost(cursor.url, cursor.title, `Tab ${idx + 1}`);
+                return (
+                  <button
+                    key={cursor.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={isSelected}
+                    onClick={() => selectTab(cursor.id)}
+                    className="group relative flex min-w-[130px] max-w-[230px] flex-1 items-center gap-2 rounded-t-lg px-3 py-2 text-left transition-all cursor-pointer"
+                    style={{
+                      background: isSelected ? 'rgba(18, 24, 31, 0.98)' : 'rgba(255,255,255,0.02)',
+                      borderTop: isSelected ? `2px solid ${cursor.color}` : '2px solid transparent',
+                      borderLeft: isSelected ? '1px solid rgba(255,255,255,0.09)' : '1px solid transparent',
+                      borderRight: isSelected ? '1px solid rgba(255,255,255,0.09)' : '1px solid transparent',
+                      color: isSelected ? '#fff' : 'rgba(255,255,255,0.55)',
+                    }}
+                  >
+                    <span
+                      className={`size-2 rounded-full flex-shrink-0 ${cursor.active ? 'animate-pulse' : ''}`}
+                      style={{
+                        background: cursor.color,
+                        boxShadow: cursor.active ? `0 0 8px ${cursor.color}` : 'none',
+                      }}
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-mono text-[10.5px] font-bold" style={{ color: isSelected ? cursor.color : undefined }}>
+                          {cursor.id}
+                        </span>
+                        <span className="text-[9.5px] text-white/40">· {cursor.role}</span>
+                      </div>
+                      <p className="truncate font-mono text-[9.5px] text-white/60">
+                        {tabTitle}
+                      </p>
+                    </div>
+                    {cursor.action !== 'idle' && (
+                      <span
+                        className="flex-shrink-0 rounded px-1.5 py-0.5 font-mono text-[8.5px] uppercase"
+                        style={{
+                          background: `${cursor.color}1e`,
+                          color: cursor.color,
+                        }}
+                      >
+                        {cursor.action}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          )}
 
-          {/* All Tabs (Side-by-side Grid) Toggle + Live Pill */}
+          {/* View Mode / Split Toggle + Live Status */}
           <div className="flex items-center gap-2 pb-1.5 flex-shrink-0">
-            <button
-              type="button"
-              onClick={() => setSelectedTab((prev: string) => (prev === 'all' ? (cursors[0]?.id ?? 'Agent-A') : 'all'))}
-              className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 font-mono text-[10.5px] font-semibold transition-colors cursor-pointer"
-              style={{
-                background: selectedTab === 'all' ? 'rgba(56,189,248,0.18)' : 'rgba(255,255,255,0.05)',
-                color: selectedTab === 'all' ? '#38bdf8' : 'rgba(255,255,255,0.7)',
-                border: selectedTab === 'all' ? '1px solid rgba(56,189,248,0.4)' : '1px solid rgba(255,255,255,0.08)',
-              }}
-              title="Toggle side-by-side view of all agent tabs"
-            >
-              <Layers className="size-3" />
-              All Tabs ({cursors.length})
-            </button>
+            {tabMode === 'separate_tabs' && (
+              <button
+                type="button"
+                onClick={() =>
+                  selectTab(selectedTab === 'all' ? (cursors[0]?.id ?? 'Agent-A') : 'all')
+                }
+                className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 font-mono text-[10.5px] font-semibold transition-colors cursor-pointer"
+                style={{
+                  background: selectedTab === 'all' ? 'rgba(56,189,248,0.18)' : 'rgba(255,255,255,0.05)',
+                  color: selectedTab === 'all' ? '#38bdf8' : 'rgba(255,255,255,0.7)',
+                  border: selectedTab === 'all' ? '1px solid rgba(56,189,248,0.4)' : '1px solid rgba(255,255,255,0.08)',
+                }}
+                title="Toggle side-by-side view of all agent tabs"
+              >
+                <Layers className="size-3" />
+                All Tabs ({cursors.length})
+              </button>
+            )}
 
             <span
               className="inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider"
@@ -354,18 +426,22 @@ export function SwarmBrowserWindow({ agent, browserState }: SwarmBrowserWindowPr
           </div>
         </div>
 
-        {/* Bottom Chrome Row: Address Bar for the Currently Selected Tab */}
+        {/* Address Bar for Active Tab */}
         <div className="flex items-center gap-2.5 px-3 py-2" style={{ background: 'rgba(18, 24, 31, 0.98)' }}>
           {activeTabCursor && (
             <span
               className="inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 font-mono text-[10px] font-bold flex-shrink-0"
               style={{
-                background: `${activeTabCursor.color}1a`,
-                color: activeTabCursor.color,
-                border: `1px solid ${activeTabCursor.color}40`,
+                background: `${tabMode === 'same_tab' ? '#00df81' : activeTabCursor.color}1a`,
+                color: tabMode === 'same_tab' ? '#00df81' : activeTabCursor.color,
+                border: `1px solid ${tabMode === 'same_tab' ? '#00df81' : activeTabCursor.color}40`,
               }}
             >
-              {selectedTab === 'all' ? `All ${cursors.length} Tabs` : `${activeTabCursor.id} Tab`}
+              {selectedTab === 'shared-tab'
+                ? 'Same Tab (Shared)'
+                : selectedTab === 'all'
+                ? `All ${cursors.length} Tabs`
+                : `${activeTabCursor.id} Tab`}
             </span>
           )}
           <div
@@ -377,7 +453,9 @@ export function SwarmBrowserWindow({ agent, browserState }: SwarmBrowserWindowPr
           >
             <Lock className="size-3 flex-shrink-0 text-[#00df81]" />
             <span className="truncate font-mono text-[11px] text-white/85" title={displayedUrl}>
-              {selectedTab === 'all' ? 'Multi-Tab Split View — click any tab above or window below to inspect' : displayedUrl}
+              {selectedTab === 'all'
+                ? 'Multi-Tab Split View — click any tab above or card below to inspect'
+                : displayedUrl}
             </span>
             {selectedTab !== 'all' && (
               <span className="ml-auto hidden md:inline truncate max-w-[180px] text-[10px] text-white/40">
@@ -389,6 +467,43 @@ export function SwarmBrowserWindow({ agent, browserState }: SwarmBrowserWindowPr
             Playwright MCP · {viewportWidth}×{viewportHeight}
           </span>
         </div>
+
+        {/* Semantic Model Task-Division & Tab Routing Strip */}
+        {semanticPlan && (
+          <div
+            className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5 font-mono text-[10px]"
+            style={{
+              borderTop: '1px solid rgba(255,255,255,0.06)',
+              background: 'rgba(0, 0, 0, 0.35)',
+            }}
+          >
+            <div className="flex items-center gap-2 min-w-0 flex-1">
+              <Brain className="size-3.5 flex-shrink-0 text-[#00df81]" />
+              <span
+                className="rounded px-1.5 py-0.5 text-[9px] font-bold uppercase flex-shrink-0"
+                style={{
+                  background:
+                    tabMode === 'same_tab'
+                      ? 'rgba(0,223,129,0.16)'
+                      : 'rgba(56,189,248,0.16)',
+                  color: tabMode === 'same_tab' ? '#00df81' : '#38bdf8',
+                }}
+              >
+                {semanticPlan.semantic_model?.backend?.toUpperCase() || 'SEMANTIC'} ·{' '}
+                {tabMode === 'same_tab' ? 'Same Tab' : 'Separate Tabs'}
+              </span>
+              <span className="truncate text-white/65" title={semanticPlan.reason}>
+                {semanticPlan.reason}
+              </span>
+            </div>
+            {semanticPlan.semantic_model?.cross_task_similarity !== undefined && (
+              <span className="flex-shrink-0 text-white/40">
+                sim={semanticPlan.semantic_model.cross_task_similarity.toFixed(2)} · overlap=
+                {(semanticPlan.semantic_model.faiss_neighbor_overlap ?? 0).toFixed(2)}
+              </span>
+            )}
+          </div>
+        )}
       </div>
 
       {/* ── Main Tab Viewport Area ───────────────────────────────────────── */}
@@ -397,12 +512,11 @@ export function SwarmBrowserWindow({ agent, browserState }: SwarmBrowserWindowPr
           <div
             className="relative mx-auto aspect-video w-full max-w-[980px] overflow-hidden rounded-xl shadow-2xl"
             style={{
-              border: `1px solid ${activeTabCursor.color}45`,
+              border: `1px solid ${(selectedTab === 'shared-tab' ? '#00df81' : activeTabCursor.color)}45`,
               background:
                 'radial-gradient(circle at 50% 30%, rgba(0,223,129,0.08), rgba(7,10,14,0.98) 70%)',
             }}
           >
-            {/* Subtle engineering grid when standby */}
             <div
               className="pointer-events-none absolute inset-0 opacity-20"
               style={{
@@ -415,7 +529,7 @@ export function SwarmBrowserWindow({ agent, browserState }: SwarmBrowserWindowPr
             {displayedScreenshot ? (
               <img
                 src={displayedScreenshot}
-                alt={`${activeTabCursor.id} live Playwright tab (${displayedUrl})`}
+                alt={`Live Playwright tab (${displayedUrl})`}
                 className="relative z-10 h-full w-full object-contain bg-black"
               />
             ) : (
@@ -428,38 +542,43 @@ export function SwarmBrowserWindow({ agent, browserState }: SwarmBrowserWindowPr
                   }}
                 >
                   <Globe
-                    className={`size-6 ${activeTabCursor.active ? 'animate-spin' : ''}`}
+                    className={`size-6 ${running ? 'animate-spin' : ''}`}
                     style={{ color: activeTabCursor.color, animationDuration: '6s' }}
                   />
                 </div>
                 <p className="text-sm font-semibold text-white">
-                  {activeTabCursor.id} ({activeTabCursor.role}) —{' '}
-                  {activeTabCursor.active
-                    ? activeTabCursor.action === 'mcp'
-                      ? `Executing ${activeTabCursor.target}`
-                      : 'Working in tab...'
-                    : 'Browser Tab Standby'}
+                  {selectedTab === 'shared-tab'
+                    ? `Shared Browser Tab — ${cursors.length} Agents Ready`
+                    : `${activeTabCursor.id} (${activeTabCursor.role}) — ${
+                        activeTabCursor.active ? 'Working in tab...' : 'Browser Tab Standby'
+                      }`}
                 </p>
                 <p className="mt-1 max-w-md font-mono text-[11px] text-white/50">
-                  {activeTabCursor.active
-                    ? 'This agent has its own isolated browser tab. Switch tabs above anytime to monitor other agents working in parallel.'
-                    : 'This tab displays only this agent’s isolated Playwright page and cursor once it navigates.'}
+                  {selectedTab === 'shared-tab'
+                    ? 'The semantic model routed these tightly coupled subtasks to collaborate inside one shared tab with all 3 cursors.'
+                    : 'Each agent owns an isolated browser tab. Switch tabs above anytime to monitor parallel progress.'}
                 </p>
               </div>
             )}
 
-            {/* Corresponding Agent Cursor Overlay for This Tab */}
-            <AgentCursorOverlay
-              cursor={activeTabCursor}
-              viewportWidth={viewportWidth}
-              viewportHeight={viewportHeight}
-            />
+            {/* In Shared Tab mode, render ALL active agents' cursors on the same page; in Separate Tabs mode, render only the selected tab's cursor */}
+            {(selectedTab === 'shared-tab' ? cursors : [activeTabCursor]).map(
+              (cursor: AgentBrowserCursor) => (
+                <AgentCursorOverlay
+                  key={cursor.id}
+                  cursor={cursor}
+                  viewportWidth={viewportWidth}
+                  viewportHeight={viewportHeight}
+                />
+              ),
+            )}
 
-            {/* Top-right Viewport HUD */}
             <div className="pointer-events-none absolute right-3 top-3 z-20 flex items-center gap-2 rounded-lg bg-black/75 px-2.5 py-1 font-mono text-[10px] text-white/70 backdrop-blur-md border border-white/10">
               <MousePointer2 className="size-3" style={{ color: activeTabCursor.color }} />
               <span>
-                {activeTabCursor.id}: ({Math.round(activeTabCursor.x)}, {Math.round(activeTabCursor.y)})
+                {selectedTab === 'shared-tab'
+                  ? `Active: ${activeTabCursor.id} (${Math.round(activeTabCursor.x)}, ${Math.round(activeTabCursor.y)})`
+                  : `${activeTabCursor.id}: (${Math.round(activeTabCursor.x)}, ${Math.round(activeTabCursor.y)})`}
               </span>
             </div>
           </div>
@@ -472,7 +591,7 @@ export function SwarmBrowserWindow({ agent, browserState }: SwarmBrowserWindowPr
                 <button
                   key={cursor.id}
                   type="button"
-                  onClick={() => setSelectedTab(cursor.id)}
+                  onClick={() => selectTab(cursor.id)}
                   className="flex flex-col overflow-hidden rounded-xl text-left transition-transform hover:scale-[1.01] cursor-pointer"
                   style={{
                     border: `1px solid ${cursor.active ? `${cursor.color}80` : 'var(--prism-border-card)'}`,
@@ -481,7 +600,6 @@ export function SwarmBrowserWindow({ agent, browserState }: SwarmBrowserWindowPr
                   }}
                   title={`Click to open ${cursor.id} browser tab full-size`}
                 >
-                  {/* Mini Agent Tab Header */}
                   <div
                     className="flex w-full items-center justify-between gap-2 px-3 py-2"
                     style={{ borderBottom: '1px solid var(--prism-border-card)', background: 'rgba(0,0,0,0.4)' }}
@@ -506,7 +624,6 @@ export function SwarmBrowserWindow({ agent, browserState }: SwarmBrowserWindowPr
                     />
                   </div>
 
-                  {/* Mini Agent Tab Viewport (strictly this agent's own screenshot) */}
                   <div className="relative aspect-video w-full overflow-hidden bg-black/80">
                     {frame ? (
                       <img
@@ -530,7 +647,6 @@ export function SwarmBrowserWindow({ agent, browserState }: SwarmBrowserWindowPr
                     />
                   </div>
 
-                  {/* Mini Agent Footer Telemetry */}
                   <div
                     className="flex w-full items-center justify-between gap-2 px-3 py-1.5 font-mono text-[10px]"
                     style={{ borderTop: '1px solid rgba(255,255,255,0.06)' }}
@@ -549,17 +665,22 @@ export function SwarmBrowserWindow({ agent, browserState }: SwarmBrowserWindowPr
         )}
       </div>
 
-      {/* ── Bottom Tab Switcher Cards & Recent Browser/MCP Events ────────── */}
+      {/* ── Bottom Divided-Task Cards & Recent Browser/MCP Events ────────── */}
       <div className="grid grid-cols-1 gap-2.5 lg:grid-cols-12 flex-shrink-0">
-        {/* 3 Agent Tab Switcher Cards */}
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-3 lg:col-span-7">
           {cursors.map((cursor: AgentBrowserCursor, idx: number) => {
-            const isTabOpen = selectedTab === cursor.id;
+            const isTabOpen =
+              selectedTab === 'shared-tab' ? cursor.active : selectedTab === cursor.id;
+            const assignedSubtask =
+              cursor.subtask ||
+              semanticPlan?.assignments?.find((a) => a.worker === cursor.id)?.subtask;
             return (
               <button
                 key={cursor.id}
                 type="button"
-                onClick={() => setSelectedTab(cursor.id)}
+                onClick={() =>
+                  selectTab(tabMode === 'same_tab' ? 'shared-tab' : cursor.id)
+                }
                 className="flex items-center gap-2.5 rounded-xl p-2.5 text-left transition-all cursor-pointer"
                 style={{
                   border: `1px solid ${
@@ -567,20 +688,22 @@ export function SwarmBrowserWindow({ agent, browserState }: SwarmBrowserWindowPr
                   }`,
                   background: isTabOpen ? `${cursor.color}16` : 'rgba(0,0,0,0.35)',
                 }}
-                title={`Switch to ${cursor.id} browser tab`}
+                title={assignedSubtask || `Switch to ${cursor.id}`}
               >
                 <AgentOrb seed={cursor.id} size="26px" className="flex-shrink-0" />
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center justify-between gap-1">
                     <span className="font-mono text-[11px] font-bold" style={{ color: cursor.color }}>
-                      Tab {idx + 1} · {cursor.id}
+                      {tabMode === 'same_tab' ? `Shared · ${cursor.id}` : `Tab ${idx + 1} · ${cursor.id}`}
                     </span>
                     <span className="font-mono text-[9.5px] text-white/40">
                       {Math.round(cursor.x)},{Math.round(cursor.y)}
                     </span>
                   </div>
                   <p className="truncate font-mono text-[10px] text-white/65">
-                    {cursor.action !== 'idle' ? `${cursor.action}: ${cursor.target}` : 'Standby'}
+                    {cursor.action !== 'idle'
+                      ? `${cursor.action}: ${cursor.target}`
+                      : assignedSubtask || 'Standby'}
                   </p>
                 </div>
               </button>
@@ -588,7 +711,6 @@ export function SwarmBrowserWindow({ agent, browserState }: SwarmBrowserWindowPr
           })}
         </div>
 
-        {/* Live Action Timeline */}
         <div
           className="lg:col-span-5 max-h-[82px] overflow-y-auto rounded-xl p-2.5 font-mono text-[10px]"
           style={{
@@ -599,7 +721,11 @@ export function SwarmBrowserWindow({ agent, browserState }: SwarmBrowserWindowPr
           <div className="mb-1 flex items-center justify-between text-white/45">
             <span className="flex items-center gap-1 uppercase tracking-wider text-[9px]">
               <Terminal className="size-3 text-[#00df81]" />
-              {selectedTab === 'all' ? 'All Tabs Events' : `${selectedTab} & Swarm Events`}
+              {selectedTab === 'shared-tab'
+                ? 'Shared Tab Events'
+                : selectedTab === 'all'
+                ? 'All Tabs Events'
+                : `${selectedTab} & Swarm Events`}
             </span>
             <span>{events.length} events</span>
           </div>
@@ -611,7 +737,14 @@ export function SwarmBrowserWindow({ agent, browserState }: SwarmBrowserWindowPr
                 <div
                   key={ev.id}
                   className="flex items-center gap-1.5 truncate"
-                  style={{ opacity: selectedTab === 'all' || ev.worker === selectedTab ? 1 : 0.45 }}
+                  style={{
+                    opacity:
+                      selectedTab === 'all' ||
+                      selectedTab === 'shared-tab' ||
+                      ev.worker === selectedTab
+                        ? 1
+                        : 0.45,
+                  }}
                 >
                   <span className="text-white/35">[{ev.timestamp}]</span>
                   <span className="font-bold" style={{ color: ev.color }}>

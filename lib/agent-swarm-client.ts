@@ -105,6 +105,8 @@ export interface AgentBrowserCursor {
   id: string;
   role: string;
   color: string;
+  tab_id?: string;
+  subtask?: string;
   x: number;
   y: number;
   action: string;
@@ -115,6 +117,32 @@ export interface AgentBrowserCursor {
   active: boolean;
   click_seq: number;
   updated_at: string;
+}
+
+export interface SemanticTaskAssignment {
+  worker: string;
+  role: string;
+  subtask: string;
+  target_url: string | null;
+  tab_id: string;
+  tab_label: string;
+  semantic_top_score?: number;
+}
+
+export interface SemanticPlan {
+  tab_mode: 'same_tab' | 'separate_tabs';
+  reason: string;
+  urls: string[];
+  clauses: string[];
+  assignments: SemanticTaskAssignment[];
+  semantic_model: {
+    backend: string;
+    index_vectors: number;
+    top_corpus_score?: number;
+    cross_task_similarity?: number;
+    faiss_neighbor_overlap?: number;
+    semantic_cohesion?: number;
+  };
 }
 
 export interface AgentBrowserEvent {
@@ -134,6 +162,9 @@ export interface AgentBrowserState {
   run_id: string;
   active: boolean;
   browser_used: boolean;
+  tab_mode?: 'same_tab' | 'separate_tabs';
+  tab_reason?: string;
+  semantic_plan?: SemanticPlan | null;
   viewport: { width: number; height: number };
   active_worker: string;
   active_url: string;

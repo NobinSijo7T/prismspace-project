@@ -91,7 +91,14 @@ def _worker_profile(worker: str) -> dict[str, Any]:
     )
 
 
-def init_browser_session(run_id: str, max_agents: int = 3) -> dict[str, Any]:
+def init_browser_session(
+    run_id: str,
+    max_agents: int = 3,
+    *,
+    tab_mode: Optional[str] = None,
+    tab_reason: Optional[str] = None,
+    semantic_plan: Optional[dict[str, Any]] = None,
+) -> dict[str, Any]:
     """Ensure a live browser telemetry state exists for `run_id`."""
     count = max(1, min(3, int(max_agents or 3)))
     worker_names = [f"Agent-{chr(65 + i)}" for i in range(count)]
@@ -99,15 +106,42 @@ def init_browser_session(run_id: str, max_agents: int = 3) -> dict[str, Any]:
     with _STATE_LOCK:
         existing = _SESSIONS.get(run_id)
         if existing is not None:
+            if tab_mode is not None:
+                existing["tab_mode"] = tab_mode
+            if tab_reason is not None:
+                existing["tab_reason"] = tab_reason
+            if semantic_plan is not None:
+                existing["semantic_plan"] = semantic_plan
+                assignments = {
+                    a.get("worker"): a for a in semantic_plan.get("assignments", [])
+                }
+                for w_name, w_state in existing["workers"].items():
+                    assigned = assignments.get(w_name, {})
+                    w_state["tab_id"] = (
+                        "shared-tab"
+                        if existing.get("tab_mode") == "same_tab"
+                        else w_name
+                    )
+                    if assigned.get("subtask"):
+                        w_state["subtask"] = assigned["subtask"]
             return existing
 
+        resolved_mode = tab_mode or "separate_tabs"
+        assignments = (
+            {a.get("worker"): a for a in semantic_plan.get("assignments", [])}
+            if semantic_plan
+            else {}
+        )
         workers: dict[str, dict[str, Any]] = {}
         for name in worker_names:
             prof = _worker_profile(name)
+            assigned = assignments.get(name, {})
             workers[name] = {
                 "id": name,
                 "role": prof["role"],
                 "color": prof["color"],
+                "tab_id": "shared-tab" if resolved_mode == "same_tab" else name,
+                "subtask": assigned.get("subtask", ""),
                 "x": prof["default_x"],
                 "y": prof["default_y"],
                 "action": "idle",
@@ -124,6 +158,9 @@ def init_browser_session(run_id: str, max_agents: int = 3) -> dict[str, Any]:
             "run_id": run_id,
             "active": True,
             "browser_used": False,
+            "tab_mode": resolved_mode,
+            "tab_reason": tab_reason or "",
+            "semantic_plan": semantic_plan,
             "viewport": {"width": VIEWPORT_WIDTH, "height": VIEWPORT_HEIGHT},
             "active_worker": worker_names[0],
             "active_url": "about:blank",
@@ -146,6 +183,9 @@ def get_browser_state(run_id: str) -> dict[str, Any]:
                 "run_id": run_id,
                 "active": False,
                 "browser_used": False,
+                "tab_mode": "separate_tabs",
+                "tab_reason": "",
+                "semantic_plan": None,
                 "viewport": {"width": VIEWPORT_WIDTH, "height": VIEWPORT_HEIGHT},
                 "active_worker": "Agent-A",
                 "active_url": "about:blank",
@@ -163,6 +203,9 @@ def get_browser_state(run_id: str) -> dict[str, Any]:
             "run_id": run_id,
             "active": session["active"],
             "browser_used": session["browser_used"],
+            "tab_mode": session.get("tab_mode", "separate_tabs"),
+            "tab_reason": session.get("tab_reason", ""),
+            "semantic_plan": session.get("semantic_plan"),
             "viewport": dict(session["viewport"]),
             "active_worker": session["active_worker"],
             "active_url": session["active_url"],
@@ -173,6 +216,17 @@ def get_browser_state(run_id: str) -> dict[str, Any]:
             "events": list(session["events"]),
             "updated_at": session["updated_at"],
         }
+
+
+def get_worker_tab_id(run_id: str, worker: str) -> str:
+    """Return 'shared-tab' when agents share one tab, or `worker` for separate tabs."""
+    with _STATE_LOCK:
+        session = _SESSIONS.get(run_id)
+        if not session:
+            return worker
+        if session.get("tab_mode") == "same_tab":
+            return "shared-tab"
+        return session["workers"].get(worker, {}).get("tab_id") or worker
 
 
 def update_worker_cursor(
@@ -199,6 +253,8 @@ def update_worker_cursor(
                 "id": worker,
                 "role": prof["role"],
                 "color": prof["color"],
+                "tab_id": "shared-tab" if session.get("tab_mode") == "same_tab" else worker,
+                "subtask": "",
                 "x": prof["default_x"],
                 "y": prof["default_y"],
                 "action": "idle",
@@ -230,6 +286,18 @@ def update_worker_cursor(
         if increment_click:
             w["click_seq"] = int(w.get("click_seq", 0)) + 1
         w["updated_at"] = _now_iso()
+
+        # When working in the same shared tab, keep all peer workers synced to the live page state.
+        if session.get("tab_mode") == "same_tab":
+            for peer_id, peer in session["workers"].items():
+                if peer_id == worker:
+                    continue
+                if url is not None:
+                    peer["url"] = url
+                if title is not None:
+                    peer["title"] = title
+                if screenshot is not None:
+                    peer["screenshot"] = screenshot
 
         if browser_used:
             session["browser_used"] = True
@@ -393,8 +461,43 @@ class _PlaywrightWorkerThread:
         self._queue.put((fn, fut))
         return fut.result(timeout=timeout)
 
+    def shutdown(self) -> None:
+        if not self._thread or not self._thread.is_alive():
+            return
+
+        def _close_all() -> None:
+            for key in list(self._pages.keys()):
+                entry = self._pages.pop(key, None)
+                if entry:
+                    try:
+                        entry["context"].close()
+                    except Exception:  # noqa: BLE001
+                        pass
+            if self._browser is not None:
+                try:
+                    self._browser.close()
+                except Exception:  # noqa: BLE001
+                    pass
+                self._browser = None
+            if self._pw is not None:
+                try:
+                    self._pw.stop()
+                except Exception:  # noqa: BLE001
+                    pass
+                self._pw = None
+
+        try:
+            self.submit(_close_all, timeout=5.0)
+        except Exception:  # noqa: BLE001
+            pass
+
 
 _PW_THREAD = _PlaywrightWorkerThread()
+
+
+def shutdown_browser_engine() -> None:
+    """Cleanly close any active Playwright contexts and browser processes."""
+    _PW_THREAD.shutdown()
 
 
 def _capture_screenshot_data_url(page: Any, full_page: bool = False) -> str:
@@ -452,7 +555,8 @@ def execute_browser_tool(
     def _run_on_thread() -> str:
         if normalized_tool == "browser_close":
             target = args.get("worker")
-            closed = _PW_THREAD.close_worker(run_id, str(target) if target else None)
+            close_key = get_worker_tab_id(run_id, str(target)) if target else None
+            closed = _PW_THREAD.close_worker(run_id, close_key)
             update_worker_cursor(
                 run_id,
                 target_worker,
@@ -464,7 +568,8 @@ def execute_browser_tool(
             _emit(f"[BROWSER] {target_worker} closed {closed} browser context(s)")
             return f"Closed {closed} browser context(s)."
 
-        page = _PW_THREAD.get_page(run_id, target_worker)
+        tab_key = get_worker_tab_id(run_id, target_worker)
+        page = _PW_THREAD.get_page(run_id, tab_key)
 
         if normalized_tool == "browser_navigate":
             url = _normalize_url(str(args.get("url", "")))

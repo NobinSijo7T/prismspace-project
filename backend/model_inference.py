@@ -477,3 +477,21 @@ def get_status() -> dict:
         "models": list(_models.keys()),
         "artifacts_dir": str(ARTIFACTS_DIR),
     }
+
+
+def plan_swarm_tasks(objective: str, max_agents: int = 3) -> dict:
+    """
+    Use the PrismSpace semantic retrieval model (`model/Prismspace_model/semantic_mode`)
+    to divide the objective across agents and decide `same_tab` vs `separate_tabs`.
+    """
+    import sys
+
+    repo_root = str(MODEL_DIR.parent)
+    if repo_root not in sys.path:
+        sys.path.insert(0, repo_root)
+
+    from model.Prismspace_model.semantic_mode.retrieval_ranker import (
+        plan_tasks_semantically,
+    )
+
+    return plan_tasks_semantically(objective, max_agents=max_agents)

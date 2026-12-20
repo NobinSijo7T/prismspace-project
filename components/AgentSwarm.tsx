@@ -403,7 +403,7 @@ type SwarmView = 'launch' | 'runs' | 'settings';
 type InspectorTab = 'dag' | 'browser' | 'logs' | 'output';
 
 const VIEW_TABS: { id: SwarmView; label: string; icon: typeof Send }[] = [
-  { id: 'launch', label: 'Launch', icon: Send },
+  { id: 'launch', label: 'Mission', icon: Send },
   { id: 'runs', label: 'Runs', icon: Radio },
   { id: 'settings', label: 'Settings', icon: Settings },
 ];
@@ -919,6 +919,7 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
       await refresh();
     } catch (error) {
       console.error('Failed to launch swarm:', error);
+      toast.error(error instanceof Error ? error.message : 'Failed to launch swarm');
       if (sessionIdForFailure) {
         await db.agent_chat_messages.add({
           sessionId: sessionIdForFailure,
@@ -1050,7 +1051,7 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
       if (isTerminal(selectedAgent.status) && selectedAgent.result && (switchedAgent || justFinished)) {
         setInspectorTab('output');
       } else if (switchedAgent && !isTerminal(selectedAgent.status)) {
-        const looksBrowserTask = /browser|playwright|navigate|http|https|website|url|scrape|click/i.test(
+        const looksBrowserTask = /browser|playwright|navigate|http|https|website|url|scrape|click|search|web|research|serp|visit|open/i.test(
           selectedAgent.objective,
         );
         setInspectorTab(looksBrowserTask ? 'browser' : 'dag');
@@ -1292,9 +1293,9 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
 
       {/* ── View Content ───────────────────────────────────────────────── */}
       <div className="relative min-h-0 flex-1 overflow-hidden">
-        {/* ═══════ LAUNCH VIEW (2-COLUMN ZERO-SCROLL) ═══════ */}
-        <div className={`h-full min-h-0 overflow-y-auto lg:overflow-hidden p-4 ${activeView === 'launch' ? 'block' : 'hidden'}`}>
-              <form onSubmit={handleLaunch} className="grid h-full grid-cols-1 lg:grid-cols-12 gap-4 min-h-0">
+        {/* ═══════ LAUNCH VIEW (SCROLL-SAFE 2-COLUMN) ═══════ */}
+        <div className={`h-full min-h-0 overflow-y-auto p-4 ${activeView === 'launch' ? 'block' : 'hidden'}`}>
+              <form onSubmit={handleLaunch} className="grid min-h-full lg:h-full grid-cols-1 lg:grid-cols-12 gap-4 min-h-0">
                 {/* Left: Mission Brief AI Prompt Toolbar (lg:col-span-7) */}
                 <div className="lg:col-span-7 flex flex-col min-h-0 h-full">
                   {/* Quick-resume recent chat chips if any */}
@@ -1394,8 +1395,8 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
                     onOpenByok={() => setShowByokModal(true)}
                     showModelSelector={false}
                     templates={[
-                      { label: '3-Tab Browser + MCP', text: 'Use 3 agents in separate browser tabs: Agent-A opens https://example.com, Agent-B opens https://www.iana.org/domains/reserved and extracts links, and Agent-C verifies and summarizes both tabs.' },
-                      { label: 'Research & Map', text: 'Research latest advancements and synthesize an architectural breakdown.' },
+                      { label: 'Same-Tab Flow', text: 'Open https://example.com, click the More information link, then extract the page headings and verify the final page.' },
+                      { label: 'Separate-Tab Compare', text: 'Open https://example.com and compare it with https://www.iana.org/domains/reserved, then verify and summarize both tabs.' },
                       { label: 'Code Review & Audit', text: 'Audit recent commits, check for edge-case regressions, and formulate fixes.' },
                       { label: 'Feature Spec', text: 'Draft a fullstack implementation spec with API models, components, and tests.' },
                     ]}
@@ -1426,9 +1427,11 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
                     }
                     placeholder="Describe the outcome you want the swarm to produce... (e.g. build a data visualization pipeline, audit security, or synthesize documentation)"
                     loading={launching}
+                    minHeight={64}
+                    maxHeight={160}
                     submitLabel="Launch Swarm Orchestration"
                     submitLoadingLabel="Deploying Swarm Nodes..."
-                    className="h-full flex-1 flex flex-col"
+                    className="min-h-[220px] flex-1 overflow-hidden flex flex-col"
                   />
                 </div>
 
@@ -2087,9 +2090,24 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
                               <GitBranch className="size-4" style={{ color: 'var(--prism-primary)' }} />
                               Execution Map
                             </div>
-                            <span style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: '10px', color: 'var(--prism-muted)' }}>
-                              {selectedAgent.id.slice(0, 8)}
-                            </span>
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => setInspectorTab('browser')}
+                                className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 font-mono text-[10.5px] font-semibold transition-colors cursor-pointer"
+                                style={{
+                                  background: 'rgba(0,223,129,0.12)',
+                                  color: '#00df81',
+                                  border: '1px solid rgba(0,223,129,0.3)',
+                                }}
+                              >
+                                <Globe className="size-3" />
+                                Live Browser ({selectedAgent.max_agents})
+                              </button>
+                              <span style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: '10px', color: 'var(--prism-muted)' }}>
+                                {selectedAgent.id.slice(0, 8)}
+                              </span>
+                            </div>
                           </div>
                           <SwarmDagGraph agent={selectedAgent} logLines={logLines} />
                         </div>

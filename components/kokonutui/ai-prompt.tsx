@@ -375,7 +375,7 @@ export function AIPrompt({
       )}
 
       {/* ── Main Input Area ── */}
-      <div className="relative flex-1 min-h-0 flex flex-col p-3 pb-2">
+      <div className="relative flex-1 min-h-0 flex flex-col overflow-y-auto p-3 pb-2">
         <textarea
           ref={textareaRef}
           value={value}
@@ -386,7 +386,7 @@ export function AIPrompt({
           className={cn(
             "w-full flex-1 resize-none bg-transparent outline-none leading-relaxed transition-colors",
             "text-white placeholder:text-white/35 font-sans",
-            compact ? "text-xs min-h-[38px] max-h-[140px]" : "text-sm min-h-[90px]"
+            compact ? "text-xs min-h-[38px] max-h-[140px]" : "text-sm min-h-[64px]"
           )}
           style={{
             fontFamily: "'Space Grotesk', sans-serif",
