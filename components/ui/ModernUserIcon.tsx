@@ -6,409 +6,282 @@
 
 import React, { useId } from 'react';
 
-export type ModernIconVariant = 'cyber' | 'prism' | 'minimal' | 'zenith' | 'mono' | 'matrix' | 'phantom';
+export type ModernIconVariant =
+  | 'zenith'
+  | 'prism'
+  | 'mono'
+  | 'minimal'
+  | 'matrix'
+  | 'phantom'
+  | 'cyber'
+  | 'aurora';
 
 export interface ModernUserIconProps {
   variant?: ModernIconVariant | string;
   size?: number | string;
   className?: string;
-  showGlow?: boolean;
 }
 
 export function ModernUserIcon({
-  variant = 'cyber',
+  variant = 'zenith',
   size = 36,
   className = 'w-full h-full',
 }: ModernUserIconProps) {
   const rawId = useId();
   const id = rawId.replace(/[:/]/g, '-');
-  const normalizedVariant = (variant?.startsWith('modern:')
-    ? variant.replace('modern:', '')
-    : variant) as ModernIconVariant;
+  const normalizedVariant = (
+    variant?.startsWith('modern:') ? variant.replace('modern:', '') : variant
+  ) as ModernIconVariant;
 
   switch (normalizedVariant) {
-    case 'zenith':
+    case 'prism':
       return (
-        <svg
-          viewBox="0 0 36 36"
-          fill="none"
-          xmlns="http://www.w3.org/2000/svg"
-          className={className}
-          width={size}
-          height={size}
-        >
+        <svg viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg" className={className} width={size} height={size}>
           <defs>
-            <radialGradient id={`${id}-zen-bg`} cx="50%" cy="30%" r="70%">
-              <stop offset="0%" stopColor="#111622" />
-              <stop offset="100%" stopColor="#05070a" />
+            <radialGradient id={`${id}-bg`} cx="35%" cy="25%" r="80%">
+              <stop offset="0%" stopColor="#16142e" />
+              <stop offset="100%" stopColor="#07070f" />
             </radialGradient>
-            <linearGradient id={`${id}-zen-head`} x1="18" y1="8" x2="18" y2="19" gradientUnits="userSpaceOnUse">
-              <stop offset="0%" stopColor="#ffffff" />
-              <stop offset="100%" stopColor="#cbd5e1" />
+            <linearGradient id={`${id}-left`} x1="14" y1="14" x2="32" y2="50" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stopColor="#00df81" />
+              <stop offset="100%" stopColor="#0ea5e9" />
             </linearGradient>
-            <linearGradient id={`${id}-zen-torso`} x1="18" y1="22" x2="18" y2="34" gradientUnits="userSpaceOnUse">
-              <stop offset="0%" stopColor="#1e293b" />
-              <stop offset="100%" stopColor="#090d16" />
+            <linearGradient id={`${id}-right`} x1="32" y1="14" x2="50" y2="50" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stopColor="#38bdf8" />
+              <stop offset="100%" stopColor="#a855f7" />
+            </linearGradient>
+            <linearGradient id={`${id}-base`} x1="16" y1="42" x2="48" y2="50" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stopColor="#065f46" />
+              <stop offset="100%" stopColor="#4c1d95" />
             </linearGradient>
           </defs>
-
-          {/* Deep Obsidian Background */}
-          <circle cx="18" cy="18" r="18" fill={`url(#${id}-zen-bg)`} />
-          <circle cx="18" cy="18" r="17.25" stroke="rgba(255, 255, 255, 0.08)" strokeWidth="0.75" />
-
-          {/* Torso */}
-          <path
-            d="M 8.5 32.5 C 8.5 26.2 13 22.8 18 22.8 C 23 22.8 27.5 26.2 27.5 32.5 C 27.5 33 27 33.5 26.5 33.5 L 9.5 33.5 C 9 33.5 8.5 33 8.5 32.5 Z"
-            fill={`url(#${id}-zen-torso)`}
-          />
-
-          {/* Subtle Electric Mint Collar Accent Arc */}
-          <path
-            d="M 14.5 23.5 C 15.5 24.8 16.7 25.4 18 25.4 C 19.3 25.4 20.5 24.8 21.5 23.5"
-            stroke="#00df81"
-            strokeWidth="1.2"
-            strokeLinecap="round"
-          />
-
-          {/* Head */}
-          <circle cx="18" cy="13.2" r="5.2" fill={`url(#${id}-zen-head)`} />
+          <circle cx="32" cy="32" r="32" fill={`url(#${id}-bg)`} />
+          <polygon points="32,12 14,44 32,37" fill={`url(#${id}-left)`} fillOpacity="0.92" />
+          <polygon points="32,12 50,44 32,37" fill={`url(#${id}-right)`} fillOpacity="0.88" />
+          <polygon points="14,44 32,37 50,44 32,51" fill={`url(#${id}-base)`} fillOpacity="0.95" />
+          <polyline points="14,44 32,12 50,44" stroke="#ffffff" strokeOpacity="0.55" strokeWidth="1" strokeLinejoin="round" />
+          <line x1="32" y1="12" x2="32" y2="37" stroke="#ffffff" strokeOpacity="0.6" strokeWidth="0.9" />
         </svg>
       );
 
     case 'mono':
       return (
-        <svg
-          viewBox="0 0 36 36"
-          fill="none"
-          xmlns="http://www.w3.org/2000/svg"
-          className={className}
-          width={size}
-          height={size}
-        >
+        <svg viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg" className={className} width={size} height={size}>
           <defs>
-            <radialGradient id={`${id}-mono-bg`} cx="50%" cy="30%" r="70%">
-              <stop offset="0%" stopColor="#141923" />
-              <stop offset="100%" stopColor="#07090e" />
+            <radialGradient id={`${id}-bg`} cx="50%" cy="50%" r="65%">
+              <stop offset="0%" stopColor="#141820" />
+              <stop offset="100%" stopColor="#06080c" />
             </radialGradient>
+            <linearGradient id={`${id}-sun`} x1="18" y1="16" x2="46" y2="48" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stopColor="#ffffff" />
+              <stop offset="65%" stopColor="#cbd5e1" />
+              <stop offset="100%" stopColor="#64748b" />
+            </linearGradient>
           </defs>
-
-          {/* Deep Obsidian Background */}
-          <circle cx="18" cy="18" r="18" fill={`url(#${id}-mono-bg)`} />
-          <circle cx="18" cy="18" r="17.25" stroke="rgba(255, 255, 255, 0.06)" strokeWidth="0.75" />
-
-          {/* Minimalist Stroke Torso */}
-          <path
-            d="M 9.5 32.5 C 9.5 26.2 13.2 23 18 23 C 22.8 23 26.5 26.2 26.5 32.5"
-            stroke="#e2e8f0"
-            strokeWidth="1.5"
-            strokeLinecap="round"
-          />
-
-          {/* Minimalist Stroke Head */}
-          <circle cx="18" cy="13.5" r="4.8" stroke="#ffffff" strokeWidth="1.5" />
-
-          {/* Single Electric Mint Core Dot */}
-          <circle cx="18" cy="13.5" r="1.5" fill="#00df81" />
+          <circle cx="32" cy="32" r="32" fill={`url(#${id}-bg)`} />
+          <circle cx="32" cy="32" r="21" stroke="#ffffff" strokeOpacity="0.1" strokeWidth="0.8" />
+          <circle cx="30" cy="32" r="15.5" fill={`url(#${id}-sun)`} />
+          <circle cx="36" cy="30" r="13.5" fill="#07090e" />
+          <circle cx="30" cy="32" r="15.5" stroke="#ffffff" strokeOpacity="0.25" strokeWidth="0.8" />
         </svg>
       );
 
     case 'minimal':
       return (
-        <svg
-          viewBox="0 0 36 36"
-          fill="none"
-          xmlns="http://www.w3.org/2000/svg"
-          className={className}
-          width={size}
-          height={size}
-        >
+        <svg viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg" className={className} width={size} height={size}>
           <defs>
-            <radialGradient id={`${id}-min-bg`} cx="50%" cy="30%" r="70%">
-              <stop offset="0%" stopColor="#1e2433" />
-              <stop offset="100%" stopColor="#0b0e14" />
+            <radialGradient id={`${id}-bg`} cx="50%" cy="35%" r="70%">
+              <stop offset="0%" stopColor="#171d26" />
+              <stop offset="100%" stopColor="#090c11" />
             </radialGradient>
-            <linearGradient id={`${id}-min-body`} x1="18" y1="8" x2="18" y2="33" gradientUnits="userSpaceOnUse">
+            <radialGradient id={`${id}-orb`} cx="36%" cy="30%" r="68%">
               <stop offset="0%" stopColor="#ffffff" />
-              <stop offset="100%" stopColor="#94a3b8" />
-            </linearGradient>
-          </defs>
-
-          <circle cx="18" cy="18" r="18" fill={`url(#${id}-min-bg)`} />
-          <circle cx="18" cy="18" r="17" stroke="rgba(255, 255, 255, 0.12)" strokeWidth="0.75" />
-
-          {/* Torso */}
-          <path
-            d="M 8.5 32.5 C 8.5 26.2 13.2 23 18 23 C 22.8 23 27.5 26.2 27.5 32.5 C 27.5 33 27 33.5 26.5 33.5 L 9.5 33.5 C 9 33.5 8.5 33 8.5 32.5 Z"
-            fill={`url(#${id}-min-body)`}
-          />
-
-          {/* Head */}
-          <circle cx="18" cy="13.5" r="5.5" fill={`url(#${id}-min-body)`} />
-
-          {/* Status pill dot */}
-          <circle cx="26" cy="26" r="2.5" fill="#00df81" stroke="#0b0e14" strokeWidth="1" />
-        </svg>
-      );
-
-    case 'prism':
-      return (
-        <svg
-          viewBox="0 0 36 36"
-          fill="none"
-          xmlns="http://www.w3.org/2000/svg"
-          className={className}
-          width={size}
-          height={size}
-        >
-          <defs>
-            <radialGradient id={`${id}-prism-bg`} cx="50%" cy="30%" r="70%">
-              <stop offset="0%" stopColor="#15102a" />
-              <stop offset="100%" stopColor="#080712" />
+              <stop offset="35%" stopColor="#cbd5e1" />
+              <stop offset="72%" stopColor="#475569" />
+              <stop offset="100%" stopColor="#0f172a" />
             </radialGradient>
-            <linearGradient id={`${id}-prism-grad`} x1="8" y1="8" x2="28" y2="32" gradientUnits="userSpaceOnUse">
-              <stop offset="0%" stopColor="#00df81" />
-              <stop offset="48%" stopColor="#00d2ff" />
-              <stop offset="100%" stopColor="#b5179e" />
-            </linearGradient>
-            <linearGradient id={`${id}-prism-sheen`} x1="18" y1="7" x2="18" y2="19" gradientUnits="userSpaceOnUse">
-              <stop offset="0%" stopColor="#ffffff" stopOpacity="0.45" />
-              <stop offset="100%" stopColor="#ffffff" stopOpacity="0" />
-            </linearGradient>
+            <radialGradient id={`${id}-rim`} cx="75%" cy="80%" r="55%">
+              <stop offset="0%" stopColor="#00df81" stopOpacity="0.45" />
+              <stop offset="100%" stopColor="#00df81" stopOpacity="0" />
+            </radialGradient>
           </defs>
-
-          {/* Background */}
-          <circle cx="18" cy="18" r="18" fill={`url(#${id}-prism-bg)`} />
-
-          {/* Hologram halo ring */}
-          <circle
-            cx="18"
-            cy="18"
-            r="16.5"
-            stroke={`url(#${id}-prism-grad)`}
-            strokeOpacity="0.4"
-            strokeWidth="0.8"
-          />
-
-          {/* Torso */}
-          <path
-            d="M 8.5 32.5 C 8.5 25.8 13.2 22.8 18 22.8 C 22.8 22.8 27.5 25.8 27.5 32.5 C 27.5 33 27 33.5 26.5 33.5 L 9.5 33.5 C 9 33.5 8.5 33 8.5 32.5 Z"
-            fill={`url(#${id}-prism-grad)`}
-          />
-
-          {/* Head */}
-          <circle cx="18" cy="13.2" r="5.5" fill={`url(#${id}-prism-grad)`} />
-          {/* Glass specular sheen */}
-          <circle cx="18" cy="13.2" r="5.5" fill={`url(#${id}-prism-sheen)`} />
-          <circle cx="16.2" cy="11.2" r="1.3" fill="#ffffff" fillOpacity="0.5" />
+          <circle cx="32" cy="32" r="32" fill={`url(#${id}-bg)`} />
+          <circle cx="32" cy="32" r="17.5" fill={`url(#${id}-orb)`} />
+          <circle cx="32" cy="32" r="17.5" fill={`url(#${id}-rim)`} />
+          <ellipse cx="26" cy="24" rx="5.5" ry="3.2" transform="rotate(-28 26 24)" fill="#ffffff" fillOpacity="0.55" />
+          <circle cx="32" cy="32" r="24" stroke="#ffffff" strokeOpacity="0.08" strokeWidth="0.8" />
         </svg>
       );
 
     case 'matrix':
       return (
-        <svg
-          viewBox="0 0 36 36"
-          fill="none"
-          xmlns="http://www.w3.org/2000/svg"
-          className={className}
-          width={size}
-          height={size}
-        >
+        <svg viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg" className={className} width={size} height={size}>
           <defs>
-            <radialGradient id={`${id}-mat-bg`} cx="50%" cy="30%" r="70%">
-              <stop offset="0%" stopColor="#041a0e" />
-              <stop offset="100%" stopColor="#010603" />
+            <radialGradient id={`${id}-bg`} cx="50%" cy="30%" r="75%">
+              <stop offset="0%" stopColor="#082418" />
+              <stop offset="100%" stopColor="#030a07" />
             </radialGradient>
+            <linearGradient id={`${id}-top`} x1="17" y1="14" x2="47" y2="30" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stopColor="#34d399" />
+              <stop offset="100%" stopColor="#00df81" />
+            </linearGradient>
           </defs>
-
-          <circle cx="18" cy="18" r="18" fill={`url(#${id}-mat-bg)`} />
-
-          {/* Tech dots */}
-          <circle cx="9" cy="9" r="0.7" fill="#00df81" fillOpacity="0.35" />
-          <circle cx="18" cy="5" r="0.7" fill="#00df81" fillOpacity="0.35" />
-          <circle cx="27" cy="9" r="0.7" fill="#00df81" fillOpacity="0.35" />
-          <circle cx="5" cy="18" r="0.7" fill="#00df81" fillOpacity="0.35" />
-          <circle cx="31" cy="18" r="0.7" fill="#00df81" fillOpacity="0.35" />
-
-          {/* Torso Wireframe */}
-          <path
-            d="M 9 32.5 C 9 26.5 13.2 23.2 18 23.2 C 22.8 23.2 27 26.5 27 32.5"
-            stroke="#00df81"
-            strokeWidth="1.2"
-            strokeLinecap="round"
-          />
-          <path
-            d="M 12 33 C 12 28.5 14.8 26 18 26 C 21.2 26 24 28.5 24 33"
-            stroke="#00df81"
-            strokeWidth="0.8"
-            strokeOpacity="0.6"
-          />
-
-          {/* Head Wireframe & Core */}
-          <circle cx="18" cy="13.5" r="5.2" stroke="#00df81" strokeWidth="1.2" />
-          <circle cx="18" cy="13.5" r="2.2" fill="#00df81" fillOpacity="0.8" />
-          {/* Data transmission line */}
-          <line x1="18" y1="18.7" x2="18" y2="23.2" stroke="#00df81" strokeWidth="1" strokeDasharray="1 1" />
+          <circle cx="32" cy="32" r="32" fill={`url(#${id}-bg)`} />
+          <polygon points="32,14 48,23 32,32 16,23" fill={`url(#${id}-top)`} fillOpacity="0.85" />
+          <polygon points="16,23 32,32 32,50 16,41" fill="#064e3b" fillOpacity="0.92" />
+          <polygon points="48,23 32,32 32,50 48,41" fill="#022c22" fillOpacity="0.95" />
+          <polygon points="32,14 48,23 48,41 32,50 16,41 16,23" stroke="#00df81" strokeOpacity="0.7" strokeWidth="1" strokeLinejoin="round" />
+          <polyline points="16,23 32,32 48,23" stroke="#a7f3d0" strokeOpacity="0.7" strokeWidth="1" />
+          <line x1="32" y1="32" x2="32" y2="50" stroke="#00df81" strokeOpacity="0.7" strokeWidth="1" />
         </svg>
       );
 
     case 'phantom':
       return (
-        <svg
-          viewBox="0 0 36 36"
-          fill="none"
-          xmlns="http://www.w3.org/2000/svg"
-          className={className}
-          width={size}
-          height={size}
-        >
+        <svg viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg" className={className} width={size} height={size}>
           <defs>
-            <radialGradient id={`${id}-ph-bg`} cx="50%" cy="30%" r="70%">
-              <stop offset="0%" stopColor="#181e28" />
-              <stop offset="100%" stopColor="#080a0f" />
+            <radialGradient id={`${id}-bg`} cx="50%" cy="20%" r="80%">
+              <stop offset="0%" stopColor="#0f2342" />
+              <stop offset="100%" stopColor="#050914" />
             </radialGradient>
-            <filter id={`${id}-ph-glow`} x="-20%" y="-20%" width="140%" height="140%">
-              <feGaussianBlur stdDeviation="0.8" result="blur" />
-              <feComposite in="SourceGraphic" in2="blur" operator="over" />
-            </filter>
+            <clipPath id={`${id}-clip`}>
+              <circle cx="32" cy="32" r="24" />
+            </clipPath>
           </defs>
-
-          <circle cx="18" cy="18" r="18" fill={`url(#${id}-ph-bg)`} />
-          <circle cx="18" cy="18" r="16.8" stroke="#38bdf8" strokeOpacity="0.3" strokeWidth="0.8" />
-
-          {/* Torso */}
-          <path
-            d="M 8.5 32.5 C 8.5 26.2 13.2 23 18 23 C 22.8 23 27.5 26.2 27.5 32.5 C 27.5 33 27 33.5 26.5 33.5 L 9.5 33.5 C 9 33.5 8.5 33 8.5 32.5 Z"
-            fill="#0f172a"
-            stroke="#38bdf8"
-            strokeWidth="1.1"
-            filter={`url(#${id}-ph-glow)`}
-          />
-
-          {/* Head */}
-          <circle
-            cx="18"
-            cy="13.5"
-            r="5.5"
-            fill="#0f172a"
-            stroke="#38bdf8"
-            strokeWidth="1.1"
-            filter={`url(#${id}-ph-glow)`}
-          />
-
-          {/* Visor */}
-          <line x1="14.5" y1="13.5" x2="21.5" y2="13.5" stroke="#38bdf8" strokeWidth="1.4" strokeLinecap="round" />
-          <line x1="15" y1="13.5" x2="21" y2="13.5" stroke="#ffffff" strokeWidth="0.6" strokeLinecap="round" />
+          <circle cx="32" cy="32" r="32" fill={`url(#${id}-bg)`} />
+          <g clipPath={`url(#${id}-clip)`}>
+            <circle cx="32" cy="32" r="24" fill="#091529" />
+            <circle cx="40" cy="21" r="5" fill="#bae6fd" fillOpacity="0.85" />
+            <path d="M 4 36 Q 18 26 32 34 T 60 32 L 60 58 L 4 58 Z" fill="#1d4ed8" fillOpacity="0.55" />
+            <path d="M 4 42 Q 20 34 34 40 T 60 38 L 60 58 L 4 58 Z" fill="#0ea5e9" fillOpacity="0.6" />
+            <path d="M 4 47 Q 22 41 36 46 T 60 44 L 60 58 L 4 58 Z" fill="#38bdf8" fillOpacity="0.85" />
+          </g>
+          <circle cx="32" cy="32" r="24" stroke="#7dd3fc" strokeOpacity="0.3" strokeWidth="1" />
         </svg>
       );
 
     case 'cyber':
+      return (
+        <svg viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg" className={className} width={size} height={size}>
+          <defs>
+            <radialGradient id={`${id}-bg`} cx="50%" cy="35%" r="70%">
+              <stop offset="0%" stopColor="#161d27" />
+              <stop offset="100%" stopColor="#070a0f" />
+            </radialGradient>
+            <radialGradient id={`${id}-core`} cx="45%" cy="40%" r="60%">
+              <stop offset="0%" stopColor="#6ee7b7" />
+              <stop offset="55%" stopColor="#00df81" />
+              <stop offset="100%" stopColor="#047857" />
+            </radialGradient>
+          </defs>
+          <circle cx="32" cy="32" r="32" fill={`url(#${id}-bg)`} />
+          <circle cx="32" cy="32" r="21" stroke="#cbd5e1" strokeOpacity="0.22" strokeWidth="1.2" />
+          <g stroke="#94a3b8" strokeOpacity="0.65" strokeWidth="1.2" strokeLinecap="round">
+            <line x1="32" y1="11" x2="39" y2="27" />
+            <line x1="50.2" y1="21.5" x2="37" y2="35" />
+            <line x1="50.2" y1="42.5" x2="32" y2="39" />
+            <line x1="32" y1="53" x2="25" y2="37" />
+            <line x1="13.8" y1="42.5" x2="27" y2="29" />
+            <line x1="13.8" y1="21.5" x2="32" y2="25" />
+          </g>
+          <circle cx="32" cy="32" r="8.2" fill={`url(#${id}-core)`} />
+          <circle cx="29.5" cy="29.5" r="2.2" fill="#ffffff" fillOpacity="0.65" />
+        </svg>
+      );
+
+    case 'aurora':
+      return (
+        <svg viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg" className={className} width={size} height={size}>
+          <defs>
+            <radialGradient id={`${id}-bg`} cx="50%" cy="35%" r="75%">
+              <stop offset="0%" stopColor="#1b1322" />
+              <stop offset="100%" stopColor="#09080e" />
+            </radialGradient>
+            <linearGradient id={`${id}-a`} x1="14" y1="16" x2="38" y2="42" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stopColor="#fb7185" />
+              <stop offset="100%" stopColor="#f59e0b" />
+            </linearGradient>
+            <linearGradient id={`${id}-b`} x1="26" y1="22" x2="50" y2="48" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stopColor="#34d399" />
+              <stop offset="100%" stopColor="#0ea5e9" />
+            </linearGradient>
+          </defs>
+          <circle cx="32" cy="32" r="32" fill={`url(#${id}-bg)`} />
+          <circle cx="26" cy="29" r="14" fill={`url(#${id}-a)`} fillOpacity="0.82" />
+          <circle cx="38" cy="35" r="14" fill={`url(#${id}-b)`} fillOpacity="0.72" />
+          <circle cx="26" cy="29" r="14" stroke="#ffffff" strokeOpacity="0.22" strokeWidth="0.8" />
+          <circle cx="38" cy="35" r="14" stroke="#ffffff" strokeOpacity="0.22" strokeWidth="0.8" />
+        </svg>
+      );
+
+    case 'zenith':
     default:
       return (
-        <svg
-          viewBox="0 0 36 36"
-          fill="none"
-          xmlns="http://www.w3.org/2000/svg"
-          className={className}
-          width={size}
-          height={size}
-        >
+        <svg viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg" className={className} width={size} height={size}>
           <defs>
-            <radialGradient id={`${id}-cyber-bg`} cx="50%" cy="30%" r="70%">
-              <stop offset="0%" stopColor="#0d2818" />
-              <stop offset="60%" stopColor="#08141e" />
-              <stop offset="100%" stopColor="#03070d" />
+            <radialGradient id={`${id}-bg`} cx="50%" cy="25%" r="75%">
+              <stop offset="0%" stopColor="#12211b" />
+              <stop offset="100%" stopColor="#06090e" />
             </radialGradient>
-            <linearGradient id={`${id}-cyber-head`} x1="18" y1="7" x2="18" y2="19" gradientUnits="userSpaceOnUse">
-              <stop offset="0%" stopColor="#334155" />
-              <stop offset="100%" stopColor="#0f172a" />
+            <linearGradient id={`${id}-peak-a`} x1="32" y1="13" x2="17" y2="49" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stopColor="#e2e8f0" />
+              <stop offset="100%" stopColor="#334155" />
             </linearGradient>
-            <linearGradient id={`${id}-cyber-body`} x1="18" y1="21" x2="18" y2="34" gradientUnits="userSpaceOnUse">
-              <stop offset="0%" stopColor="#1e293b" />
-              <stop offset="100%" stopColor="#090d16" />
+            <linearGradient id={`${id}-peak-b`} x1="32" y1="13" x2="47" y2="49" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stopColor="#00df81" />
+              <stop offset="100%" stopColor="#064e3b" />
             </linearGradient>
-            <filter id={`${id}-glow`} x="-20%" y="-20%" width="140%" height="140%">
-              <feGaussianBlur stdDeviation="0.8" result="blur" />
-              <feComposite in="SourceGraphic" in2="blur" operator="over" />
-            </filter>
           </defs>
-
-          {/* Background */}
-          <circle cx="18" cy="18" r="18" fill={`url(#${id}-cyber-bg)`} />
-
-          {/* Tech HUD ring */}
-          <circle
-            cx="18"
-            cy="18"
-            r="16.5"
-            stroke="#00df81"
-            strokeOpacity="0.25"
-            strokeWidth="0.75"
-            strokeDasharray="3 2"
-          />
-
-          {/* Tech ticks */}
-          <line x1="18" y1="1.5" x2="18" y2="3.5" stroke="#00df81" strokeOpacity="0.5" strokeWidth="1" />
-          <line x1="18" y1="32.5" x2="18" y2="34.5" stroke="#00df81" strokeOpacity="0.5" strokeWidth="1" />
-
-          {/* Torso / Shoulders */}
-          <path
-            d="M 8.5 32.5 C 8.5 26.2 13 22.8 18 22.8 C 23 22.8 27.5 26.2 27.5 32.5 C 27.5 33 27 33.5 26.5 33.5 L 9.5 33.5 C 9 33.5 8.5 33 8.5 32.5 Z"
-            fill={`url(#${id}-cyber-body)`}
-            stroke="#00df81"
-            strokeOpacity="0.35"
-            strokeWidth="0.8"
-          />
-
-          {/* Collar seam */}
-          <path d="M 18 22.8 L 18 26.5" stroke="#00df81" strokeWidth="1" strokeLinecap="round" strokeOpacity="0.8" />
-          <circle cx="13" cy="27.5" r="0.8" fill="#00df81" fillOpacity="0.7" />
-          <circle cx="23" cy="27.5" r="0.8" fill="#00df81" fillOpacity="0.7" />
-
-          {/* Head */}
-          <circle
-            cx="18"
-            cy="13.2"
-            r="5.5"
-            fill={`url(#${id}-cyber-head)`}
-            stroke="#00df81"
-            strokeOpacity="0.4"
-            strokeWidth="0.8"
-          />
-
-          {/* Glowing Neon Visor */}
-          <rect
-            x="14"
-            y="12.2"
-            width="8"
-            height="2"
-            rx="1"
-            fill="#00df81"
-            filter={`url(#${id}-glow)`}
-          />
-          {/* Visor reflection glint */}
-          <circle cx="15.8" cy="13.2" r="0.55" fill="#ffffff" />
+          <circle cx="32" cy="32" r="32" fill={`url(#${id}-bg)`} />
+          <circle cx="32" cy="32" r="24" stroke="#ffffff" strokeOpacity="0.08" strokeWidth="0.8" />
+          <polygon points="32,14 15,47 32,40" fill={`url(#${id}-peak-a)`} />
+          <polygon points="32,14 49,47 32,40" fill={`url(#${id}-peak-b)`} />
+          <line x1="32" y1="14" x2="32" y2="40" stroke="#ffffff" strokeOpacity="0.55" strokeWidth="0.9" />
+          <circle cx="32" cy="14" r="2" fill="#00df81" />
         </svg>
       );
   }
 }
 
-export function getModernIconSvgDataUri(variant: string = 'cyber'): string {
+export function getModernIconSvgDataUri(variant: string = 'zenith'): string {
   const norm = variant?.startsWith('modern:') ? variant.replace('modern:', '') : variant;
+  let inner = '';
+
   switch (norm) {
-    case 'zenith':
-      return `data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 36'><circle cx='18' cy='18' r='18' fill='%2305070a'/><circle cx='18' cy='18' r='17.25' stroke='rgba(255,255,255,0.08)' stroke-width='0.75'/><path d='M8.5 32.5 C8.5 26.2 13 22.8 18 22.8 C23 22.8 27.5 26.2 27.5 32.5 Z' fill='%231e293b'/><path d='M14.5 23.5 C15.5 24.8 16.7 25.4 18 25.4 C19.3 25.4 20.5 24.8 21.5 23.5' stroke='%2300df81' stroke-width='1.2' stroke-linecap='round'/><circle cx='18' cy='13.2' r='5.2' fill='%23f1f5f9'/></svg>`;
-    case 'mono':
-      return `data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 36'><circle cx='18' cy='18' r='18' fill='%2307090e'/><circle cx='18' cy='18' r='17.25' stroke='rgba(255,255,255,0.06)' stroke-width='0.75'/><path d='M9.5 32.5 C9.5 26.2 13.2 23 18 23 C22.8 23 26.5 26.2 26.5 32.5' stroke='%23e2e8f0' stroke-width='1.5' stroke-linecap='round'/><circle cx='18' cy='13.5' r='4.8' stroke='%23ffffff' stroke-width='1.5'/><circle cx='18' cy='13.5' r='1.5' fill='%2300df81'/></svg>`;
     case 'prism':
-      return `data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 36'><linearGradient id='pg' x1='8' y1='8' x2='28' y2='32'><stop offset='0%' stop-color='%2300df81'/><stop offset='50%' stop-color='%2300d2ff'/><stop offset='100%' stop-color='%23b5179e'/></linearGradient><circle cx='18' cy='18' r='18' fill='%23080712'/><circle cx='18' cy='18' r='16.5' stroke='url(%23pg)' stroke-opacity='0.4' stroke-width='0.8'/><path d='M8.5 32.5 C8.5 25.8 13.2 22.8 18 22.8 C22.8 22.8 27.5 25.8 27.5 32.5 Z' fill='url(%23pg)'/><circle cx='18' cy='13.2' r='5.5' fill='url(%23pg)'/><circle cx='16.2' cy='11.2' r='1.3' fill='%23fff' fill-opacity='0.5'/></svg>`;
+      inner = `<defs><radialGradient id="bg" cx="35%" cy="25%" r="80%"><stop offset="0%" stop-color="#16142e"/><stop offset="100%" stop-color="#07070f"/></radialGradient><linearGradient id="l" x1="14" y1="14" x2="32" y2="50" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#00df81"/><stop offset="100%" stop-color="#0ea5e9"/></linearGradient><linearGradient id="r" x1="32" y1="14" x2="50" y2="50" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#38bdf8"/><stop offset="100%" stop-color="#a855f7"/></linearGradient><linearGradient id="b" x1="16" y1="42" x2="48" y2="50" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#065f46"/><stop offset="100%" stop-color="#4c1d95"/></linearGradient></defs><circle cx="32" cy="32" r="32" fill="url(#bg)"/><polygon points="32,12 14,44 32,37" fill="url(#l)" fill-opacity="0.92"/><polygon points="32,12 50,44 32,37" fill="url(#r)" fill-opacity="0.88"/><polygon points="14,44 32,37 50,44 32,51" fill="url(#b)" fill-opacity="0.95"/><polyline points="14,44 32,12 50,44" fill="none" stroke="#ffffff" stroke-opacity="0.55" stroke-width="1" stroke-linejoin="round"/><line x1="32" y1="12" x2="32" y2="37" stroke="#ffffff" stroke-opacity="0.6" stroke-width="0.9"/>`;
+      break;
+
+    case 'mono':
+      inner = `<defs><radialGradient id="bg" cx="50%" cy="50%" r="65%"><stop offset="0%" stop-color="#141820"/><stop offset="100%" stop-color="#06080c"/></radialGradient><linearGradient id="s" x1="18" y1="16" x2="46" y2="48" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#ffffff"/><stop offset="65%" stop-color="#cbd5e1"/><stop offset="100%" stop-color="#64748b"/></linearGradient></defs><circle cx="32" cy="32" r="32" fill="url(#bg)"/><circle cx="32" cy="32" r="21" fill="none" stroke="#ffffff" stroke-opacity="0.1" stroke-width="0.8"/><circle cx="30" cy="32" r="15.5" fill="url(#s)"/><circle cx="36" cy="30" r="13.5" fill="#07090e"/><circle cx="30" cy="32" r="15.5" fill="none" stroke="#ffffff" stroke-opacity="0.25" stroke-width="0.8"/>`;
+      break;
+
     case 'minimal':
-      return `data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 36'><circle cx='18' cy='18' r='18' fill='%230b0e14'/><circle cx='18' cy='18' r='17' stroke='rgba(255,255,255,0.12)' stroke-width='0.75'/><path d='M8.5 32.5 C8.5 26.2 13.2 23 18 23 C22.8 23 27.5 26.2 27.5 32.5 Z' fill='%23cbd5e1'/><circle cx='18' cy='13.5' r='5.5' fill='%23cbd5e1'/><circle cx='26' cy='26' r='2.5' fill='%2300df81'/></svg>`;
+      inner = `<defs><radialGradient id="bg" cx="50%" cy="35%" r="70%"><stop offset="0%" stop-color="#171d26"/><stop offset="100%" stop-color="#090c11"/></radialGradient><radialGradient id="o" cx="36%" cy="30%" r="68%"><stop offset="0%" stop-color="#ffffff"/><stop offset="35%" stop-color="#cbd5e1"/><stop offset="72%" stop-color="#475569"/><stop offset="100%" stop-color="#0f172a"/></radialGradient><radialGradient id="r" cx="75%" cy="80%" r="55%"><stop offset="0%" stop-color="#00df81" stop-opacity="0.45"/><stop offset="100%" stop-color="#00df81" stop-opacity="0"/></radialGradient></defs><circle cx="32" cy="32" r="32" fill="url(#bg)"/><circle cx="32" cy="32" r="17.5" fill="url(#o)"/><circle cx="32" cy="32" r="17.5" fill="url(#r)"/><ellipse cx="26" cy="24" rx="5.5" ry="3.2" transform="rotate(-28 26 24)" fill="#ffffff" fill-opacity="0.55"/><circle cx="32" cy="32" r="24" fill="none" stroke="#ffffff" stroke-opacity="0.08" stroke-width="0.8"/>`;
+      break;
+
     case 'matrix':
-      return `data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 36'><circle cx='18' cy='18' r='18' fill='%23010603'/><path d='M9 32.5 C9 26.5 13.2 23.2 18 23.2 C22.8 23.2 27 26.5 27 32.5' stroke='%2300df81' stroke-width='1.2'/><circle cx='18' cy='13.5' r='5.2' stroke='%2300df81' stroke-width='1.2'/><circle cx='18' cy='13.5' r='2.2' fill='%2300df81'/></svg>`;
+      inner = `<defs><radialGradient id="bg" cx="50%" cy="30%" r="75%"><stop offset="0%" stop-color="#082418"/><stop offset="100%" stop-color="#030a07"/></radialGradient><linearGradient id="t" x1="17" y1="14" x2="47" y2="30" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#34d399"/><stop offset="100%" stop-color="#00df81"/></linearGradient></defs><circle cx="32" cy="32" r="32" fill="url(#bg)"/><polygon points="32,14 48,23 32,32 16,23" fill="url(#t)" fill-opacity="0.85"/><polygon points="16,23 32,32 32,50 16,41" fill="#064e3b" fill-opacity="0.92"/><polygon points="48,23 32,32 32,50 48,41" fill="#022c22" fill-opacity="0.95"/><polygon points="32,14 48,23 48,41 32,50 16,41 16,23" fill="none" stroke="#00df81" stroke-opacity="0.7" stroke-width="1" stroke-linejoin="round"/><polyline points="16,23 32,32 48,23" fill="none" stroke="#a7f3d0" stroke-opacity="0.7" stroke-width="1"/><line x1="32" y1="32" x2="32" y2="50" stroke="#00df81" stroke-opacity="0.7" stroke-width="1"/>`;
+      break;
+
     case 'phantom':
-      return `data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 36'><circle cx='18' cy='18' r='18' fill='%23080a0f'/><path d='M8.5 32.5 C8.5 26.2 13.2 23 18 23 C22.8 23 27.5 26.2 27.5 32.5 Z' fill='%230f172a' stroke='%2338bdf8' stroke-width='1.1'/><circle cx='18' cy='13.5' r='5.5' fill='%230f172a' stroke='%2338bdf8' stroke-width='1.1'/><line x1='14.5' y1='13.5' x2='21.5' y2='13.5' stroke='%2338bdf8' stroke-width='1.4'/></svg>`;
+      inner = `<defs><radialGradient id="bg" cx="50%" cy="20%" r="80%"><stop offset="0%" stop-color="#0f2342"/><stop offset="100%" stop-color="#050914"/></radialGradient><clipPath id="cl"><circle cx="32" cy="32" r="24"/></clipPath></defs><circle cx="32" cy="32" r="32" fill="url(#bg)"/><g clip-path="url(#cl)"><circle cx="32" cy="32" r="24" fill="#091529"/><circle cx="40" cy="21" r="5" fill="#bae6fd" fill-opacity="0.85"/><path d="M 4 36 Q 18 26 32 34 T 60 32 L 60 58 L 4 58 Z" fill="#1d4ed8" fill-opacity="0.55"/><path d="M 4 42 Q 20 34 34 40 T 60 38 L 60 58 L 4 58 Z" fill="#0ea5e9" fill-opacity="0.6"/><path d="M 4 47 Q 22 41 36 46 T 60 44 L 60 58 L 4 58 Z" fill="#38bdf8" fill-opacity="0.85"/></g><circle cx="32" cy="32" r="24" fill="none" stroke="#7dd3fc" stroke-opacity="0.3" stroke-width="1"/>`;
+      break;
+
     case 'cyber':
+      inner = `<defs><radialGradient id="bg" cx="50%" cy="35%" r="70%"><stop offset="0%" stop-color="#161d27"/><stop offset="100%" stop-color="#070a0f"/></radialGradient><radialGradient id="c" cx="45%" cy="40%" r="60%"><stop offset="0%" stop-color="#6ee7b7"/><stop offset="55%" stop-color="#00df81"/><stop offset="100%" stop-color="#047857"/></radialGradient></defs><circle cx="32" cy="32" r="32" fill="url(#bg)"/><circle cx="32" cy="32" r="21" fill="none" stroke="#cbd5e1" stroke-opacity="0.22" stroke-width="1.2"/><g stroke="#94a3b8" stroke-opacity="0.65" stroke-width="1.2" stroke-linecap="round"><line x1="32" y1="11" x2="39" y2="27"/><line x1="50.2" y1="21.5" x2="37" y2="35"/><line x1="50.2" y1="42.5" x2="32" y2="39"/><line x1="32" y1="53" x2="25" y2="37"/><line x1="13.8" y1="42.5" x2="27" y2="29"/><line x1="13.8" y1="21.5" x2="32" y2="25"/></g><circle cx="32" cy="32" r="8.2" fill="url(#c)"/><circle cx="29.5" cy="29.5" r="2.2" fill="#ffffff" fill-opacity="0.65"/>`;
+      break;
+
+    case 'aurora':
+      inner = `<defs><radialGradient id="bg" cx="50%" cy="35%" r="75%"><stop offset="0%" stop-color="#1b1322"/><stop offset="100%" stop-color="#09080e"/></radialGradient><linearGradient id="a" x1="14" y1="16" x2="38" y2="42" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#fb7185"/><stop offset="100%" stop-color="#f59e0b"/></linearGradient><linearGradient id="b" x1="26" y1="22" x2="50" y2="48" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#34d399"/><stop offset="100%" stop-color="#0ea5e9"/></linearGradient></defs><circle cx="32" cy="32" r="32" fill="url(#bg)"/><circle cx="26" cy="29" r="14" fill="url(#a)" fill-opacity="0.82"/><circle cx="38" cy="35" r="14" fill="url(#b)" fill-opacity="0.72"/><circle cx="26" cy="29" r="14" fill="none" stroke="#ffffff" stroke-opacity="0.22" stroke-width="0.8"/><circle cx="38" cy="35" r="14" fill="none" stroke="#ffffff" stroke-opacity="0.22" stroke-width="0.8"/>`;
+      break;
+
+    case 'zenith':
     default:
-      return `data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 36'><radialGradient id='cbg' cx='50%' cy='30%' r='70%'><stop offset='0%' stop-color='%230d2818'/><stop offset='60%' stop-color='%2308141e'/><stop offset='100%' stop-color='%2303070d'/></radialGradient><circle cx='18' cy='18' r='18' fill='url(%23cbg)'/><circle cx='18' cy='18' r='16.5' stroke='%2300df81' stroke-opacity='0.25' stroke-width='0.75' stroke-dasharray='3 2'/><path d='M8.5 32.5 C8.5 26.2 13 22.8 18 22.8 C23 22.8 27.5 26.2 27.5 32.5 Z' fill='%231e293b' stroke='%2300df81' stroke-opacity='0.4' stroke-width='0.8'/><path d='M18 22.8 L18 26.5' stroke='%2300df81' stroke-width='1'/><circle cx='18' cy='13.2' r='5.5' fill='%230f172a' stroke='%2300df81' stroke-opacity='0.4' stroke-width='0.8'/><rect x='14' y='12.2' width='8' height='2' rx='1' fill='%2300df81'/><circle cx='15.8' cy='13.2' r='0.55' fill='%23fff'/></svg>`;
+      inner = `<defs><radialGradient id="bg" cx="50%" cy="25%" r="75%"><stop offset="0%" stop-color="#12211b"/><stop offset="100%" stop-color="#06090e"/></radialGradient><linearGradient id="pa" x1="32" y1="13" x2="17" y2="49" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#e2e8f0"/><stop offset="100%" stop-color="#334155"/></linearGradient><linearGradient id="pb" x1="32" y1="13" x2="47" y2="49" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="#00df81"/><stop offset="100%" stop-color="#064e3b"/></linearGradient></defs><circle cx="32" cy="32" r="32" fill="url(#bg)"/><circle cx="32" cy="32" r="24" fill="none" stroke="#ffffff" stroke-opacity="0.08" stroke-width="0.8"/><polygon points="32,14 15,47 32,40" fill="url(#pa)"/><polygon points="32,14 49,47 32,40" fill="url(#pb)"/><line x1="32" y1="14" x2="32" y2="40" stroke="#ffffff" stroke-opacity="0.55" stroke-width="0.9"/><circle cx="32" cy="14" r="2" fill="#00df81"/>`;
+      break;
   }
+
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 64 64">${inner}</svg>`;
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
 }

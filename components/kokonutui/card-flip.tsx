@@ -15,7 +15,7 @@
  */
 
 import { ArrowRight, Repeat2 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { motion, useReducedMotion } from "motion/react";
 import { cn } from "@/lib/utils";
 
@@ -35,7 +35,12 @@ export default function CardFlip({
   icon,
 }: CardFlipProps) {
   const [isFlipped, setIsFlipped] = useState(false);
+  const [mounted, setMounted] = useState(false);
   const shouldReduceMotion = useReducedMotion();
+  useEffect(() => {
+    setMounted(true);
+  }, []);
+  const reduceMotion = mounted && Boolean(shouldReduceMotion);
 
   return (
     <div
@@ -45,7 +50,7 @@ export default function CardFlip({
     >
       <motion.div
         className="relative h-full w-full [transform-style:preserve-3d]"
-        animate={{ rotateY: shouldReduceMotion ? 0 : isFlipped ? 180 : 0 }}
+        animate={{ rotateY: reduceMotion ? 0 : isFlipped ? 180 : 0 }}
         transition={{
           type: "spring",
           stiffness: 260,
@@ -161,7 +166,7 @@ export default function CardFlip({
           className={cn(
             "absolute inset-0 h-full w-full",
             "[backface-visibility:hidden]",
-            shouldReduceMotion ? "[transform:rotateY(0deg)]" : "[transform:rotateY(180deg)]",
+            reduceMotion ? "[transform:rotateY(0deg)]" : "[transform:rotateY(180deg)]",
             "rounded-[20px] p-6",
             "flex flex-col",
             "transition-opacity duration-200",

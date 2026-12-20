@@ -159,8 +159,8 @@ export function SwarmModelSelect({
         type="button"
         disabled={disabled}
         className={cn(
-          'group relative flex w-full items-center justify-between gap-2 rounded-xl border border-[var(--prism-border-card)] bg-[var(--prism-board)] px-3 py-2 text-left font-mono text-xs text-white transition-all cursor-pointer outline-none select-none',
-          'hover:border-[#00df81]/40 hover:bg-[#00df81]/[0.03] focus-visible:border-[#00df81]/50',
+          'group relative flex w-full items-center justify-between gap-2 rounded-lg border border-white/[0.08] bg-black/30 px-2.5 py-2 text-left text-xs text-white transition-colors cursor-pointer outline-none select-none',
+          'hover:border-white/20 hover:bg-white/[0.04] focus-visible:border-[#00df81]/50',
           disabled && 'opacity-50 pointer-events-none cursor-not-allowed',
           className
         )}
@@ -185,16 +185,13 @@ export function SwarmModelSelect({
               )}
             </div>
             <div className="flex items-center gap-1.5 mt-0.5 leading-none">
-              <span
-                className="text-[9px] uppercase tracking-wider font-semibold"
-                style={{ color: activeProviderConfig.color || '#00df81' }}
-              >
+              <span className="text-[10px] text-slate-400">
                 {activeProviderConfig.name}
               </span>
               {activeModelObj.badge && (
                 <>
-                  <span className="text-white/20 text-[8px]">•</span>
-                  <span className="truncate text-[8.5px] text-white/40">
+                  <span className="text-white/20 text-[9px]">·</span>
+                  <span className="truncate text-[10px] text-slate-500">
                     {activeModelObj.badge}
                   </span>
                 </>

@@ -76,7 +76,7 @@ export function QuickActions({
         <ProfileDropdown
           data={{
             name: profile?.username || 'User',
-            avatar: profile?.avatar || 'modern:cyber',
+            avatar: profile?.avatar || 'modern:zenith',
           }}
           onSettingsClick={onSettingsClick}
         />

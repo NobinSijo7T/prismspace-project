@@ -25,6 +25,7 @@ import {
   CheckCircle2,
   ChevronDown,
   Clipboard,
+  Code2,
   Copy,
   Cpu,
   ExternalLink,
@@ -63,6 +64,7 @@ import {
   getProviderForModel as getByokProviderForModel,
   maskApiKey,
   isProviderConfigured,
+  getIntelligentByokWorkerModels,
   type ByokProviderId,
 } from '@/lib/byok-storage';
 import { ByokModal, getProviderIcon } from '@/components/ByokModal';
@@ -192,6 +194,74 @@ function MarkdownRenderer({ content }: { content: string }) {
       continue;
     }
 
+    // Markdown table block (header row + delimiter row + 0+ body rows)
+    const isTableSeparator = (row: string) => {
+      const trimmed = row.trim();
+      if (!trimmed.includes('|') && !trimmed.includes('-')) return false;
+      const cells = trimmed.replace(/^\|/, '').replace(/\|$/, '').split('|');
+      return cells.length >= 2 && cells.every((c) => /^\s*:?-{2,}:?\s*$/.test(c));
+    };
+    const parseTableRow = (row: string) =>
+      row
+        .trim()
+        .replace(/^\|/, '')
+        .replace(/\|$/, '')
+        .split(/(?<!\\)\|/)
+        .map((c) => c.replace(/\\\|/g, '|').trim());
+
+    if (line.includes('|') && i + 1 < lines.length && isTableSeparator(lines[i + 1])) {
+      const headers = parseTableRow(line);
+      const alignments = parseTableRow(lines[i + 1]).map((c): 'left' | 'center' | 'right' => {
+        if (c.startsWith(':') && c.endsWith(':')) return 'center';
+        if (c.endsWith(':')) return 'right';
+        return 'left';
+      });
+      i += 2;
+      const bodyRows: string[][] = [];
+      while (i < lines.length && lines[i].includes('|') && lines[i].trim() !== '') {
+        bodyRows.push(parseTableRow(lines[i]));
+        i++;
+      }
+      elements.push(
+        <div
+          key={`tbl-${i}`}
+          className="my-3 overflow-x-auto rounded-xl border border-white/[0.08] bg-black/30"
+        >
+          <table className="w-full border-collapse text-left text-xs">
+            <thead>
+              <tr className="border-b border-white/[0.08] bg-white/[0.03]">
+                {headers.map((h, hi) => (
+                  <th
+                    key={hi}
+                    style={{ textAlign: alignments[hi] || 'left' }}
+                    className="whitespace-nowrap px-3.5 py-2.5 text-[11px] font-semibold uppercase tracking-wider text-slate-300"
+                  >
+                    {inlineMarkdown(h)}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-white/[0.06]">
+              {bodyRows.map((row, ri) => (
+                <tr key={ri} className="transition-colors hover:bg-white/[0.025]">
+                  {headers.map((_, ci) => (
+                    <td
+                      key={ci}
+                      style={{ textAlign: alignments[ci] || 'left' }}
+                      className="px-3.5 py-2.5 align-top text-slate-200 leading-relaxed"
+                    >
+                      {inlineMarkdown(row[ci] ?? '')}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      );
+      continue;
+    }
+
     // Blank line — small gap
     if (line.trim() === '') { elements.push(<div key={`gap-${i}`} style={{ height: '6px' }} />); i++; continue; }
 
@@ -208,7 +278,7 @@ function MarkdownRenderer({ content }: { content: string }) {
 }
 
 function inlineMarkdown(text: string): ReactNode {
-  const parts = text.split(/(\*\*[^*]+\*\*|\*[^*]+\*|`[^`]+`)/g);
+  const parts = text.split(/(\*\*[^*]+\*\*|\*[^*]+\*|`[^`]+`|\[[^\]]+\]\(https?:\/\/[^)]+\))/g);
   return parts.map((part, idx) => {
     if (part.startsWith('**') && part.endsWith('**'))
       return <strong key={idx} style={{ color: '#fff', fontWeight: 700 }}>{part.slice(2, -2)}</strong>;
@@ -216,6 +286,20 @@ function inlineMarkdown(text: string): ReactNode {
       return <em key={idx} style={{ color: 'rgba(255,255,255,0.8)' }}>{part.slice(1, -1)}</em>;
     if (part.startsWith('`') && part.endsWith('`'))
       return <code key={idx} style={{ background: 'rgba(0,223,129,0.1)', color: '#00df81', padding: '1px 5px', borderRadius: '4px', fontSize: '0.78rem', fontFamily: "'JetBrains Mono', monospace" }}>{part.slice(1, -1)}</code>;
+    const linkMatch = part.match(/^\[([^\]]+)\]\((https?:\/\/[^)]+)\)$/);
+    if (linkMatch) {
+      return (
+        <a
+          key={idx}
+          href={linkMatch[2]}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="text-[#00df81] underline underline-offset-2 hover:opacity-80"
+        >
+          {linkMatch[1]}
+        </a>
+      );
+    }
     return part;
   });
 }
@@ -240,6 +324,9 @@ import {
   connectGmail,
   gmailStatus,
   getGmailUserId,
+  connectGithub,
+  githubStatus,
+  getGithubUserId,
   STATUS_COLORS,
   STATUS_LABELS,
   isTerminal,
@@ -252,6 +339,7 @@ import {
 import { Toaster } from 'react-hot-toast';
 import toast from 'react-hot-toast';
 import { AgentCard } from './AgentCard';
+import { CodeWorkspace } from './CodeWorkspace';
 import GridLoader from '@/components/ui/smoothui/grid-loader';
 import { SwarmDagGraph } from './SwarmDagGraph';
 import { SwarmBrowserWindow } from './SwarmBrowserWindow';
@@ -263,7 +351,7 @@ interface AgentSwarmProps {
 
 const MODELS: Record<ModelProvider, string[]> = {
   nvidia: ['nvidia/nemotron-3.5-lightning-30b-a3b', 'meta/llama-3.3-70b-instruct'],
-  groq: ['llama-3.3-70b-versatile', 'llama3-70b-8192', 'mixtral-8x7b-32768'],
+  groq: ['openai/gpt-oss-120b', 'openai/gpt-oss-20b', 'qwen/qwen3.8-27b'],
   openai: ['gpt-4o', 'gpt-4o-mini', 'o1-preview', 'o3-mini'],
   anthropic: ['claude-3-7-sonnet-latest', 'claude-3-5-sonnet-latest', 'claude-3-5-haiku-latest'],
   google: ['gemini-2.0-flash', 'gemini-1.5-pro', 'gemini-1.5-flash'],
@@ -404,11 +492,12 @@ function TransferProgress({ status, onCancel }: { status: TransferStatus | null;
 }
 
 // ── View types ──────────────────────────────────────────────────────────────
-type SwarmView = 'launch' | 'runs' | 'settings';
+type SwarmView = 'launch' | 'workspace' | 'runs' | 'settings';
 type InspectorTab = 'dag' | 'browser' | 'logs' | 'checkpoints' | 'output';
 
 const VIEW_TABS: { id: SwarmView; label: string; icon: typeof Send }[] = [
   { id: 'launch', label: 'Mission', icon: Send },
+  { id: 'workspace', label: 'Workspace', icon: Code2 },
   { id: 'runs', label: 'Runs', icon: Radio },
   { id: 'settings', label: 'Settings', icon: Settings },
 ];
@@ -437,7 +526,11 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
   const [showPassword, setShowPassword] = useState(false);
   const [gmailConnected, setGmailConnected] = useState(false);
   const [connectingGmail, setConnectingGmail] = useState(false);
+  const [githubConnected, setGithubConnected] = useState(false);
+  const [connectingGithub, setConnectingGithub] = useState(false);
   const [showToolsDrawer, setShowToolsDrawer] = useState(false);
+  const [showManualGoogleOverride, setShowManualGoogleOverride] = useState(false);
+  const [showManualGithubOverride, setShowManualGithubOverride] = useState(false);
 
   // New agent form & BYOK state
   const [objective, setObjective] = useState('');
@@ -458,6 +551,7 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
 
   // BYOK & Chat History Launch page state
   const [showByokModal, setShowByokModal] = useState(false);
+  const manualNodeOverridesRef = useRef<boolean[]>([false, false, false]);
   const [storedKeys, setStoredKeys] = useState<Record<string, string>>({});
   const [chatSearchQuery, setChatSearchQuery] = useState('');
   const [launchRightTab, setLaunchRightTab] = useState<'history' | 'byok' | 'config'>('history');
@@ -485,9 +579,31 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
 
   useEffect(() => {
     if (!availablePromptModels.length) return;
-    const fallback = availablePromptModels[0].id;
-    setWorkerModels((current) => Array.from({ length: 3 }, (_, index) => current[index] && availablePromptModels.some((item) => item.id === current[index]) ? current[index] : fallback));
-  }, [availablePromptModels]);
+    const configuredSet = new Set(
+      BYOK_PROVIDERS.filter((p) => Boolean(storedKeys[p.id]?.trim().length && storedKeys[p.id].trim().length > 3)).map((p) => p.id),
+    );
+    const smartModels = getIntelligentByokWorkerModels(storedKeys, 3);
+
+    setWorkerModels((current) =>
+      Array.from({ length: 3 }, (_, index) => {
+        const cur = current[index];
+        const exists = Boolean(cur && availablePromptModels.some((item) => item.id === cur));
+        if (!exists) return smartModels[index];
+
+        // If BYOK keys exist and this node wasn't manually locked (or points at an unconfigured provider), adjust intelligently
+        const curProvider = getProviderForModel(cur);
+        if (configuredSet.size > 0 && (!manualNodeOverridesRef.current[index] || !configuredSet.has(curProvider))) {
+          return smartModels[index];
+        }
+        return cur;
+      }),
+    );
+
+    if (configuredSet.size > 0 && !manualNodeOverridesRef.current[0]) {
+      setModel(smartModels[0]);
+      setProvider(getProviderForModel(smartModels[0]));
+    }
+  }, [availablePromptModels, storedKeys]);
 
   const workerModelOptions = useMemo(() => availablePromptModels.map((item) => ({
     value: item.id,
@@ -495,12 +611,22 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
   })), [availablePromptModels]);
 
   const handleWorkerModelChange = useCallback((index: number, modelId: string) => {
+    manualNodeOverridesRef.current[index] = true;
     setWorkerModels((current) => current.map((item, itemIndex) => itemIndex === index ? modelId : item));
   }, []);
 
   const handleWorkerModeChange = useCallback(async (mode: 'auto' | 'manual') => {
     setWorkerMode(mode);
-    if (mode !== 'auto' || !objective.trim() || autoSizing) return;
+    if (mode !== 'auto') return;
+
+    // Re-balance all nodes cleanly from configured BYOK keys
+    manualNodeOverridesRef.current = [false, false, false];
+    const smartModels = getIntelligentByokWorkerModels(storedKeys, 3);
+    setWorkerModels(smartModels);
+    setModel(smartModels[0]);
+    setProvider(getProviderForModel(smartModels[0]));
+
+    if (!objective.trim() || autoSizing) return;
     setAutoSizing(true);
     try {
       const recommendation = await analyzeSwarmIntelligence(objective.trim());
@@ -513,20 +639,25 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
     } finally {
       setAutoSizing(false);
     }
-  }, [autoSizing, objective]);
+  }, [autoSizing, objective, storedKeys]);
 
-  // Load saved model preference
+  // Load saved model preference (only honor it if user has no conflicting BYOK setup or if its provider has a configured key)
   useEffect(() => {
     try {
       const saved = localStorage.getItem(SWARM_MODEL_KEY);
       if (saved && availablePromptModels.some((m) => m.id === saved)) {
-        setModel(saved);
-        setProvider(getProviderForModel(saved));
+        const savedProv = getProviderForModel(saved);
+        const hasAnyByok = BYOK_PROVIDERS.some((p) => Boolean(storedKeys[p.id]?.trim()));
+        const savedHasByok = Boolean(storedKeys[savedProv]?.trim());
+        if (!hasAnyByok || savedHasByok) {
+          setModel(saved);
+          setProvider(savedProv);
+        }
       }
     } catch {
       // ignore storage error
     }
-  }, [availablePromptModels]);
+  }, [availablePromptModels, storedKeys]);
 
   const handleModelChange = useCallback((newModelId: string, newProvider?: string) => {
     const prov = (newProvider as ModelProvider) || getProviderForModel(newModelId);
@@ -549,6 +680,9 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
       const customEvent = e as CustomEvent<{ query?: string; model?: string; provider?: string }>;
       if (customEvent.detail?.query) {
         setObjective(customEvent.detail.query);
+        if (/\b(code|coding|component|react|next\.js|typescript|javascript|html|css|bug|feature|implement|build)\b/i.test(customEvent.detail.query)) {
+          setActiveView('workspace');
+        }
       }
       if (customEvent.detail?.model) {
         handleModelChange(customEvent.detail.model, customEvent.detail.provider);
@@ -574,11 +708,20 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
     };
   }, [handleModelChange, model]);
 
-  // Per-user Gmail MCP
+  // Per-user Google Workspace OAuth (shared by Gmail, Drive, Docs, Sheets, Calendar)
   const [gmailEmail, setGmailEmail] = useState<string | null>(
     typeof window !== 'undefined' ? localStorage.getItem('prism_gmail_email') : null,
   );
   const [gmailLoading, setGmailLoading] = useState(false);
+
+  // Per-user GitHub OAuth
+  const [githubLogin, setGithubLogin] = useState<string | null>(
+    typeof window !== 'undefined' ? localStorage.getItem('prism_github_login') : null,
+  );
+  const [githubLoading, setGithubLoading] = useState(false);
+
+  const isGoogleConnected = Boolean(gmailEmail) || gmailConnected;
+  const isGithubConnected = Boolean(githubLogin) || githubConnected;
 
   useEffect(() => {
     const q = new URLSearchParams(window.location.search);
@@ -588,20 +731,61 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
     if (email) {
       localStorage.setItem('prism_gmail_email', email);
       setGmailEmail(email);
+      setGmailConnected(true);
     }
     const stored = uid ?? getGmailUserId();
     if (stored) {
       gmailStatus(stored)
         .then((s) => {
           if (s.connected) {
+            setGmailConnected(true);
             setGmailEmail(s.email ?? email ?? null);
             if (s.email) localStorage.setItem('prism_gmail_email', s.email);
           } else {
+            setGmailConnected(false);
             setGmailEmail(null);
             localStorage.removeItem('prism_gmail_email');
           }
         })
         .catch(() => {});
+    }
+
+    const ghUid = q.get('github_user_id');
+    const ghLogin = q.get('github_login');
+    const ghError = q.get('github_error');
+    if (ghError) {
+      toast.error(`GitHub sign-in failed: ${ghError}`);
+    }
+    if (ghUid) localStorage.setItem('prism_github_user_id', ghUid);
+    if (ghLogin) {
+      localStorage.setItem('prism_github_login', ghLogin);
+      setGithubLogin(ghLogin);
+      setGithubConnected(true);
+    }
+    const storedGh = ghUid ?? getGithubUserId();
+    if (storedGh) {
+      githubStatus(storedGh)
+        .then((s) => {
+          if (s.connected) {
+            setGithubConnected(true);
+            setGithubLogin(s.login ?? ghLogin ?? null);
+            if (s.login) localStorage.setItem('prism_github_login', s.login);
+          } else {
+            setGithubConnected(false);
+            setGithubLogin(null);
+            localStorage.removeItem('prism_github_login');
+          }
+        })
+        .catch(() => {});
+    }
+
+    // Clean OAuth query parameters from the URL bar once stored
+    if (uid || email || ghUid || ghLogin || ghError || q.get('gmail_error')) {
+      const cleanUrl = new URL(window.location.href);
+      ['gmail_user_id', 'gmail_email', 'gmail_error', 'github_user_id', 'github_login', 'github_error'].forEach((k) =>
+        cleanUrl.searchParams.delete(k),
+      );
+      window.history.replaceState({}, '', cleanUrl.pathname + cleanUrl.search + cleanUrl.hash);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -1028,12 +1212,13 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
   const isServerConfigured = useCallback(
     (server: McpServerMeta): boolean => {
       if (server.id === 'filesystem') return true;
-      if (server.id === 'gmail' && gmailConnected) return true;
+      if ((server.id === 'gmail' || server.id === 'google_drive') && isGoogleConnected) return true;
+      if (server.id === 'github' && isGithubConnected) return true;
       return server.envKeys.some((env) =>
         mcpTokens.some((t) => t.key.toUpperCase() === env.key.toUpperCase() && t.configured),
       );
     },
-    [mcpTokens, gmailConnected],
+    [mcpTokens, isGoogleConnected, isGithubConnected],
   );
 
   const handleMcpServerChange = (serverName: string) => {
@@ -1062,6 +1247,46 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
       toast.error(err instanceof Error ? err.message : 'Google OAuth connection failed');
       setConnectingGmail(false);
     }
+  };
+
+  const handleDisconnectGoogle = () => {
+    const uid = getGmailUserId();
+    if (uid) {
+      fetch('/api/auth/google/status', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ user_id: uid }),
+      }).catch(() => {});
+    }
+    localStorage.removeItem('prism_gmail_user_id');
+    localStorage.removeItem('prism_gmail_email');
+    setGmailEmail(null);
+    setGmailConnected(false);
+  };
+
+  const handleConnectGithub = async () => {
+    setConnectingGithub(true);
+    try {
+      await connectGithub();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'GitHub OAuth connection failed');
+      setConnectingGithub(false);
+    }
+  };
+
+  const handleDisconnectGithub = () => {
+    const uid = getGithubUserId();
+    if (uid) {
+      fetch('/api/auth/github/status', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ user_id: uid }),
+      }).catch(() => {});
+    }
+    localStorage.removeItem('prism_github_user_id');
+    localStorage.removeItem('prism_github_login');
+    setGithubLogin(null);
+    setGithubConnected(false);
   };
 
   const handleSaveMcpToken = async (e: React.FormEvent) => {
@@ -1289,29 +1514,23 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
       />
 
       {/* ── Header with Integrated Tab Bar ─────────────────────────────── */}
-      <header
-        className="relative flex flex-shrink-0 items-center justify-between px-5 py-2"
-        style={{ borderBottom: '1px solid var(--prism-border-card)' }}
-      >
-        {/* Accent glow line */}
-        <div
-          className="absolute inset-x-0 bottom-0 h-px"
-          style={{ background: 'linear-gradient(90deg, transparent, rgba(0,223,129,0.45), transparent)' }}
-        />
-
-        {/* Left: Branding & Status */}
-        <div className="flex min-w-0 items-center gap-3">
+      <header className="relative flex flex-shrink-0 items-center justify-between border-b border-white/[0.07] bg-[#090c12] px-5 py-2.5">
+        {/* Left: Workspace Label & Engine Status */}
+        <div className="flex min-w-0 items-center gap-2.5">
+          <span
+            className={cn(
+              'size-2 rounded-full',
+              backendOnline === false ? 'bg-rose-400' : 'bg-[#00df81]'
+            )}
+            title={backendOnline === false ? 'Backend offline' : 'Engine ready'}
+          />
+          <span className="text-[13px] font-semibold tracking-tight text-slate-100">
+            Agent Swarm
+          </span>
         </div>
 
         {/* Center: Tabs Switcher */}
-        <div
-          className="flex gap-1 p-1 rounded-xl"
-          style={{
-            background: 'rgba(0,0,0,0.35)',
-            border: '1px solid var(--prism-border-card)',
-            borderRadius: 'var(--prism-radius-lg)',
-          }}
-        >
+        <div className="flex gap-1 rounded-lg border border-white/[0.07] bg-white/[0.03] p-1">
           {VIEW_TABS.map((tab) => {
             const Icon = tab.icon;
             const isActive = activeView === tab.id;
@@ -1321,32 +1540,23 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
                 key={tab.id}
                 type="button"
                 onClick={() => setActiveView(tab.id)}
-                className={`relative flex h-8 min-w-[95px] items-center justify-center gap-1.5 px-3 text-xs font-semibold transition-colors duration-150 ${
-                  isActive ? 'text-black' : 'text-neutral-400 hover:text-white'
-                }`}
-                style={{
-                  borderRadius: 'var(--prism-radius-md)',
-                }}
+                className={cn(
+                  'relative flex h-7 min-w-[88px] items-center justify-center gap-1.5 rounded-md px-3 text-xs font-medium transition-colors duration-150 cursor-pointer',
+                  isActive ? 'text-white' : 'text-slate-400 hover:text-slate-200'
+                )}
               >
                 {isActive && (
                   <motion.div
                     layoutId="swarm-tab-pill"
-                    className="absolute inset-0"
-                    style={{ background: 'var(--prism-primary)', borderRadius: 'var(--prism-radius-md)' }}
+                    className="absolute inset-0 rounded-md bg-white/[0.1]"
                     transition={{ type: 'spring', stiffness: 500, damping: 35 }}
                   />
                 )}
                 <span className="relative z-10 flex items-center gap-1.5">
-                  <Icon className="size-3.5" />
+                  <Icon className={cn('size-3.5', isActive ? 'text-[#00df81]' : '')} />
                   {tab.label}
                   {count !== undefined && count > 0 && (
-                    <span
-                      className="rounded-full px-1.5 py-0.2 text-[9px] font-bold"
-                      style={{
-                        background: isActive ? 'rgba(0,0,0,0.2)' : 'var(--prism-card)',
-                        color: isActive ? '#000' : 'var(--prism-primary)',
-                      }}
-                    >
+                    <span className="rounded-full bg-white/[0.08] px-1.5 py-0.2 font-mono text-[10px] text-slate-300">
                       {count}
                     </span>
                   )}
@@ -1358,42 +1568,32 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
 
         {/* Right: Actions */}
         <div className="flex items-center gap-2">
-          <motion.button
+          <button
             type="button"
             onClick={() => createNewChat()}
-            className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold"
-            style={{
-              background: 'rgba(0,223,129,0.1)',
-              border: '1px solid rgba(0,223,129,0.25)',
-              color: 'var(--prism-primary)',
-              borderRadius: 'var(--prism-radius-md)',
-            }}
-            whileHover={{ background: 'var(--prism-primary)', color: '#000' }}
-            whileTap={{ scale: 0.97 }}
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/[0.09] bg-white/[0.04] px-2.5 text-xs font-medium text-slate-200 transition-colors hover:bg-white/[0.08] active:scale-[0.98] cursor-pointer"
           >
-            <Plus className="size-3.5" />
+            <Plus className="size-3.5 text-[#00df81]" />
             New Chat
-          </motion.button>
-          <motion.button
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveView('workspace')}
+            className="hidden h-8 items-center gap-1.5 rounded-lg border border-[#00df81]/25 bg-[#00df81]/10 px-2.5 text-xs font-medium text-[#7af5b9] transition-colors hover:bg-[#00df81]/20 sm:inline-flex"
+            title="Open code workspace"
+          >
+            <Code2 className="size-3.5" />
+            Code
+          </button>
+          <button
             type="button"
             onClick={onClose}
             aria-label="Close Agent Swarm"
             title="Close Agent Swarm"
-            className="grid size-9 place-items-center rounded-lg cursor-pointer"
-            style={{
-              border: '1px solid var(--prism-border-card)',
-              background: 'var(--prism-card)',
-              color: 'var(--prism-muted)',
-            }}
-            whileHover={{
-              backgroundColor: 'rgba(0,223,129,0.1)',
-              borderColor: 'rgba(0,223,129,0.3)',
-              color: '#00df81',
-            }}
-            whileTap={{ scale: 0.93 }}
+            className="grid size-8 place-items-center rounded-lg border border-white/[0.07] bg-white/[0.03] text-slate-400 transition-colors hover:bg-white/[0.08] hover:text-white active:scale-95 cursor-pointer"
           >
             <X className="size-4" />
-          </motion.button>
+          </button>
         </div>
       </header>
 
@@ -1425,13 +1625,12 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
         <div className={`h-full min-h-0 overflow-y-auto p-4 ${activeView === 'launch' ? 'block' : 'hidden'}`}>
               <form onSubmit={handleLaunch} className="grid min-h-full lg:h-full grid-cols-1 lg:grid-cols-12 gap-4 min-h-0">
                 {/* Left: Mission Brief AI Prompt Toolbar (lg:col-span-7) */}
-                <div className="lg:col-span-7 flex flex-col min-h-0 h-full">
+                <div className="lg:col-span-7 flex flex-col min-h-0 h-full gap-3">
                   {/* Quick-resume recent chat chips if any */}
                   {chatSessions && chatSessions.length > 0 && (
-                    <div className="flex items-center gap-1.5 mb-2 overflow-x-auto pb-0.5 flex-shrink-0">
-                      <span className="text-[10px] font-mono text-white/40 uppercase tracking-wider flex items-center gap-1 flex-shrink-0">
-                        <MessageSquare className="size-3 text-[#00df81]" />
-                        Recent:
+                    <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 flex-shrink-0">
+                      <span className="text-[11px] text-slate-500 flex-shrink-0">
+                        Recent
                       </span>
                       {chatSessions.slice(0, 4).map((s) => (
                         <button
@@ -1439,10 +1638,10 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
                           type="button"
                           onClick={() => resumeSession(s.id)}
                           title={`Resume "${s.title}" (${sessionMessageCounts[s.id] || 0} messages)`}
-                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-mono border border-[rgba(255,255,255,0.08)] bg-white/[0.03] hover:border-[rgba(0,223,129,0.35)] hover:bg-[rgba(0,223,129,0.08)] text-white/80 hover:text-white transition-all max-w-[170px] truncate group cursor-pointer"
+                          className="inline-flex items-center gap-1.5 rounded-md border border-white/[0.07] bg-white/[0.02] px-2 py-0.5 text-[11px] text-slate-300 transition-colors hover:border-white/20 hover:bg-white/[0.05] hover:text-white max-w-[170px] truncate cursor-pointer"
                         >
                           <span className="truncate">{s.title}</span>
-                          <span className="text-[9px] px-1 py-0.2 rounded bg-white/10 text-white/50 group-hover:text-[#00df81]">
+                          <span className="font-mono text-[10px] text-slate-500">
                             {sessionMessageCounts[s.id] || 0}
                           </span>
                         </button>
@@ -1450,61 +1649,60 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
                     </div>
                   )}
 
-                  <section className="mb-3 flex-shrink-0 rounded-2xl border border-[rgba(0,223,129,0.22)] bg-[linear-gradient(135deg,rgba(0,223,129,0.09),rgba(0,0,0,0.25))] p-3.5 shadow-[0_0_24px_rgba(0,223,129,0.06)]" aria-labelledby="worker-mesh-title">
-                    <div className="mb-3 flex flex-wrap items-start justify-between gap-3">
-                      <div className="flex items-start gap-2.5">
-                        <div className="mt-0.5 flex size-8 items-center justify-center rounded-lg border border-[rgba(0,223,129,0.28)] bg-black/30 text-[#00df81]">
-                          <GitBranch className="size-4" />
-                        </div>
-                        <div>
-                          <div className="flex items-center gap-2">
-                            <h2 id="worker-mesh-title" className="text-sm font-semibold text-white">Worker mesh</h2>
-                            <span className="rounded-full bg-[#00df81]/15 px-2 py-0.5 text-[10px] font-mono font-bold text-[#00df81]">{maxAgents} NODE{maxAgents === 1 ? '' : 'S'}</span>
-                          </div>
-                          <p className="mt-0.5 text-[11px] text-white/55">Choose an API for each node before launch.</p>
-                        </div>
+                  <section className="flex-shrink-0 rounded-xl border border-white/[0.08] bg-white/[0.02] p-3.5" aria-labelledby="worker-mesh-title">
+                    <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <GitBranch className="size-3.5 text-[#00df81]" />
+                        <h2 id="worker-mesh-title" className="text-[13px] font-medium text-slate-100">Workers</h2>
                       </div>
-                      <div className="flex items-center rounded-lg border border-white/10 bg-black/25 p-0.5" role="group" aria-label="Worker sizing mode">
-                        <button type="button" onClick={() => handleWorkerModeChange('manual')} className={cn('rounded-md px-2.5 py-1.5 text-[10px] font-mono transition-colors', workerMode === 'manual' ? 'bg-white/10 text-white' : 'text-white/45 hover:text-white')}>Manual</button>
-                        <button type="button" onClick={() => handleWorkerModeChange('auto')} className={cn('rounded-md px-2.5 py-1.5 text-[10px] font-mono transition-colors', workerMode === 'auto' ? 'bg-[#00df81]/20 text-[#00df81]' : 'text-white/45 hover:text-white')} disabled={autoSizing}>{autoSizing ? 'Sizing...' : 'Auto'}</button>
-                      </div>
-                    </div>
 
-                    <div className="mb-3 flex items-center gap-2">
-                      <span className="text-[10px] font-mono uppercase tracking-[0.12em] text-white/40">Worker count</span>
-                      <div className="flex flex-1 items-center gap-1.5">
-                        {[1, 2, 3].map((count) => (
-                          <button key={count} type="button" onClick={() => { setWorkerMode('manual'); setMaxAgents(count); }} className={cn('flex-1 rounded-md border py-1 text-xs font-mono transition-colors', maxAgents === count ? 'border-[#00df81]/45 bg-[#00df81]/15 text-[#00df81]' : 'border-white/10 bg-black/20 text-white/45 hover:border-white/25 hover:text-white')}>{count}</button>
-                        ))}
+                      <div className="flex items-center gap-2">
+                        <div className="flex items-center rounded-lg border border-white/[0.07] bg-black/30 p-0.5" role="group" aria-label="Worker count">
+                          {[1, 2, 3].map((count) => (
+                            <button
+                              key={count}
+                              type="button"
+                              onClick={() => { setWorkerMode('manual'); setMaxAgents(count); }}
+                              className={cn(
+                                'h-6 w-7 rounded-md font-mono text-[11px] transition-colors cursor-pointer',
+                                maxAgents === count ? 'bg-white/[0.12] text-white font-medium' : 'text-slate-400 hover:text-slate-200'
+                              )}
+                            >
+                              {count}
+                            </button>
+                          ))}
+                        </div>
+
+                        <div className="flex items-center rounded-lg border border-white/[0.07] bg-black/30 p-0.5" role="group" aria-label="Worker sizing mode">
+                          <button type="button" onClick={() => handleWorkerModeChange('manual')} className={cn('h-6 rounded-md px-2 text-[11px] transition-colors cursor-pointer', workerMode === 'manual' ? 'bg-white/[0.12] text-white font-medium' : 'text-slate-400 hover:text-slate-200')}>Manual</button>
+                          <button type="button" onClick={() => handleWorkerModeChange('auto')} className={cn('h-6 rounded-md px-2 text-[11px] transition-colors cursor-pointer', workerMode === 'auto' ? 'bg-[#00df81]/20 text-[#00df81] font-medium' : 'text-slate-400 hover:text-slate-200')} disabled={autoSizing}>{autoSizing ? 'Sizing…' : 'Auto'}</button>
+                        </div>
                       </div>
                     </div>
 
                     <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                      {workerModels.slice(0, maxAgents).map((workerModel, index) => {
-                        const worker = availablePromptModels.find((item) => item.id === workerModel);
-                        return (
-                          <div key={index} className="min-w-0">
-                            <div className="mb-1.5 flex items-center justify-between gap-1.5">
-                              <span className="flex items-center gap-1.5 text-[10px] font-mono font-bold uppercase tracking-wider text-white/55">
-                                <span className="flex size-4 items-center justify-center rounded-full bg-white/10 text-[9px] text-white/80">{index + 1}</span>
-                                Node {index + 1}
-                              </span>
-                              <span className="block truncate text-[10px] font-mono text-[#00df81]/70">{worker?.provider || getProviderForModel(workerModel)} API</span>
-                            </div>
-                            <SwarmModelSelect
-                              value={workerModel}
-                              onChange={(value) => handleWorkerModelChange(index, value)}
-                              models={availablePromptModels}
-                              onOpenByok={() => setShowByokModal(true)}
-                              className="w-full"
-                              align={index === 0 ? 'start' : index === 2 ? 'end' : 'center'}
-                            />
+                      {workerModels.slice(0, maxAgents).map((workerModel, index) => (
+                        <div key={index} className="min-w-0">
+                          <div className="mb-1 flex items-center justify-between">
+                            <span className="text-[11px] font-medium text-slate-400">
+                              Node {index + 1}
+                            </span>
                           </div>
-                        );
-                      })}
+                          <SwarmModelSelect
+                            value={workerModel}
+                            onChange={(value) => handleWorkerModelChange(index, value)}
+                            models={availablePromptModels}
+                            onOpenByok={() => setShowByokModal(true)}
+                            className="w-full"
+                            align={index === 0 ? 'start' : index === 2 ? 'end' : 'center'}
+                          />
+                        </div>
+                      ))}
                     </div>
                     {workerMode === 'auto' && autoRecommendation && (
-                      <p className="mt-2 text-[10px] font-mono text-white/45">ML route: <span className="text-[#00df81]">{autoRecommendation.intent || 'general'}</span> · {autoRecommendation.recommended_provider || 'nvidia'} · {autoRecommendation.models_loaded || 0} models loaded</p>
+                      <p className="mt-2.5 text-[11px] font-mono text-slate-400">
+                        Route: <span className="text-[#00df81]">{autoRecommendation.intent || 'general'}</span> · {autoRecommendation.recommended_provider || 'nvidia'}
+                      </p>
                     )}
                   </section>
 
@@ -1529,59 +1727,46 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
                       { label: 'Feature Spec', text: 'Draft a fullstack implementation spec with API models, components, and tests.' },
                     ]}
                     headerText="Mission Brief"
-                    headerSubtitle="Autonomous Swarm Objective"
                     headerAction={
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setShowByokModal(true)}
-                          className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-mono border border-[rgba(0,223,129,0.25)] bg-[rgba(0,223,129,0.08)] text-[#00df81] hover:bg-[rgba(0,223,129,0.18)] transition-all cursor-pointer"
-                          title="Configure API Keys (BYOK)"
-                        >
-                          <KeyRound className="size-2.5" />
-                          BYOK Keys ({configuredProviderCount}/7)
-                        </button>
-                        <span
-                          className="rounded-full px-2.5 py-0.5 text-[10px] font-mono font-semibold"
-                          style={{
-                            border: '1px solid rgba(0,223,129,0.25)',
-                            background: 'rgba(0,223,129,0.08)',
-                            color: 'var(--prism-primary)',
-                          }}
-                        >
-                          {maxAgents} worker{maxAgents > 1 ? 's' : ''} assigned
-                        </span>
-                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setShowByokModal(true)}
+                        className="inline-flex items-center gap-1.5 rounded-md border border-white/[0.08] bg-white/[0.03] px-2 py-0.5 text-[11px] text-slate-300 transition-colors hover:border-white/20 hover:text-white cursor-pointer"
+                        title="Configure API Keys (BYOK)"
+                      >
+                        <KeyRound className="size-3 text-[#00df81]" />
+                        <span>BYOK {configuredProviderCount}/7</span>
+                      </button>
                     }
-                    placeholder="Describe the outcome you want the swarm to produce... (e.g. build a data visualization pipeline, audit security, or synthesize documentation)"
+                    placeholder="Describe your objective…"
                     loading={launching}
                     minHeight={64}
                     maxHeight={160}
-                    submitLabel="Launch Swarm Orchestration"
-                    submitLoadingLabel="Deploying Swarm Nodes..."
+                    submitLabel="Launch Swarm"
+                    submitLoadingLabel="Deploying…"
                     className="min-h-[220px] flex-1 overflow-hidden flex flex-col"
                   />
                 </div>
 
                 {/* Right: Launch Page Hub with Chat History, BYOK & Config (lg:col-span-5) */}
-                <div className="lg:col-span-5 flex flex-col min-h-0 h-full rounded-2xl border border-[var(--prism-border-card)] bg-[var(--prism-card)] overflow-hidden shadow-xl">
+                <div className="lg:col-span-5 flex flex-col min-h-0 h-full rounded-xl border border-white/[0.08] bg-white/[0.02] overflow-hidden">
                   {/* Segmented Subheader */}
-                  <div className="p-2 border-b border-[var(--prism-border-card)] bg-black/30 flex items-center justify-between gap-1 flex-shrink-0">
+                  <div className="flex items-center justify-between gap-1 border-b border-white/[0.07] bg-black/25 px-2.5 py-2 flex-shrink-0">
                     <div className="flex items-center gap-1">
                       <button
                         type="button"
                         onClick={() => setLaunchRightTab('history')}
                         className={cn(
-                          "px-2.5 py-1.5 rounded-lg text-xs font-semibold font-mono flex items-center gap-1.5 transition-all cursor-pointer",
+                          'flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer',
                           launchRightTab === 'history'
-                            ? "bg-[rgba(0,223,129,0.15)] text-[#00df81] border border-[rgba(0,223,129,0.3)] shadow-[0_0_10px_rgba(0,223,129,0.1)]"
-                            : "text-white/60 hover:text-white hover:bg-white/[0.04]"
+                            ? 'bg-white/[0.1] text-white'
+                            : 'text-slate-400 hover:text-slate-200'
                         )}
                       >
                         <MessageSquare className="size-3.5" />
-                        Chat History
+                        History
                         {chatSessions && chatSessions.length > 0 && (
-                          <span className="ml-0.5 px-1.5 py-0.2 rounded-full text-[9px] bg-white/10 text-white/70">
+                          <span className="font-mono text-[10px] text-slate-400">
                             {chatSessions.length}
                           </span>
                         )}
@@ -1591,15 +1776,15 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
                         type="button"
                         onClick={() => setLaunchRightTab('byok')}
                         className={cn(
-                          "px-2.5 py-1.5 rounded-lg text-xs font-semibold font-mono flex items-center gap-1.5 transition-all cursor-pointer",
+                          'flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer',
                           launchRightTab === 'byok'
-                            ? "bg-[rgba(0,223,129,0.15)] text-[#00df81] border border-[rgba(0,223,129,0.3)] shadow-[0_0_10px_rgba(0,223,129,0.1)]"
-                            : "text-white/60 hover:text-white hover:bg-white/[0.04]"
+                            ? 'bg-white/[0.1] text-white'
+                            : 'text-slate-400 hover:text-slate-200'
                         )}
                       >
                         <KeyRound className="size-3.5" />
                         BYOK Keys
-                        <span className="ml-0.5 px-1.5 py-0.2 rounded-full text-[9px] bg-white/10 text-[#00df81]">
+                        <span className="font-mono text-[10px] text-[#00df81]">
                           {configuredProviderCount}/7
                         </span>
                       </button>
@@ -1608,10 +1793,10 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
                         type="button"
                         onClick={() => setLaunchRightTab('config')}
                         className={cn(
-                          "px-2.5 py-1.5 rounded-lg text-xs font-semibold font-mono flex items-center gap-1.5 transition-all cursor-pointer",
+                          'flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer',
                           launchRightTab === 'config'
-                            ? "bg-[rgba(0,223,129,0.15)] text-[#00df81] border border-[rgba(0,223,129,0.3)] shadow-[0_0_10px_rgba(0,223,129,0.1)]"
-                            : "text-white/60 hover:text-white hover:bg-white/[0.04]"
+                            ? 'bg-white/[0.1] text-white'
+                            : 'text-slate-400 hover:text-slate-200'
                         )}
                       >
                         <SlidersHorizontal className="size-3.5" />
@@ -1623,7 +1808,7 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
                       <button
                         type="button"
                         onClick={() => createNewChat()}
-                        className="px-2 py-1 rounded-md text-[11px] font-mono text-[#00df81] bg-[rgba(0,223,129,0.08)] hover:bg-[rgba(0,223,129,0.18)] transition-colors flex items-center gap-1 cursor-pointer"
+                        className="flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-slate-300 transition-colors hover:bg-white/[0.06] hover:text-white cursor-pointer"
                         title="Start a new chat session"
                       >
                         <Plus className="size-3" />
@@ -1635,7 +1820,7 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
                       <button
                         type="button"
                         onClick={() => setShowByokModal(true)}
-                        className="px-2 py-1 rounded-md text-[11px] font-mono text-[#00df81] bg-[rgba(0,223,129,0.08)] hover:bg-[rgba(0,223,129,0.18)] transition-colors flex items-center gap-1 cursor-pointer"
+                        className="flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-slate-300 transition-colors hover:bg-white/[0.06] hover:text-white cursor-pointer"
                       >
                         <ExternalLink className="size-3" />
                         Manage
@@ -1646,35 +1831,35 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
                   {/* Tab 1: Chat History Content */}
                   {launchRightTab === 'history' && (
                     <div className="flex-1 flex flex-col min-h-0">
-                      <div className="p-2.5 border-b border-[var(--prism-border-card)] bg-black/20 flex items-center gap-2 flex-shrink-0">
-                        <Search className="size-3.5 text-white/40 flex-none" />
+                      <div className="flex items-center gap-2 border-b border-white/[0.06] bg-black/20 px-3 py-2 flex-shrink-0">
+                        <Search className="size-3.5 text-slate-500 flex-none" />
                         <input
                           type="text"
-                          placeholder="Filter chat history..."
+                          placeholder="Filter history…"
                           value={chatSearchQuery}
                           onChange={(e) => setChatSearchQuery(e.target.value)}
-                          className="w-full bg-transparent text-xs text-white placeholder:text-white/30 outline-none font-mono"
+                          className="w-full bg-transparent text-xs text-white placeholder:text-slate-600 outline-none"
                         />
                         {chatSearchQuery && (
                           <button
                             type="button"
                             onClick={() => setChatSearchQuery('')}
-                            className="text-white/40 hover:text-white cursor-pointer"
+                            className="text-slate-400 hover:text-white cursor-pointer"
                           >
                             <X className="size-3" />
                           </button>
                         )}
                       </div>
 
-                      <div className="flex-1 min-h-0 overflow-y-auto p-2.5 space-y-2">
+                      <div className="flex-1 min-h-0 overflow-y-auto p-2.5 space-y-1.5">
                         {filteredChatSessions.length === 0 ? (
-                          <div className="h-full flex flex-col items-center justify-center text-center p-6 text-white/40">
-                            <MessageSquare className="size-8 mb-2 opacity-30 text-[#00df81]" />
-                            <p className="text-xs font-mono text-white/60">
-                              {chatSearchQuery ? 'No matching chats found' : 'No chat sessions yet'}
+                          <div className="h-full flex flex-col items-center justify-center text-center p-6 text-slate-500">
+                            <MessageSquare className="size-7 mb-2 opacity-40" />
+                            <p className="text-xs font-medium text-slate-300">
+                              {chatSearchQuery ? 'No matching chats' : 'No chat sessions yet'}
                             </p>
-                            <p className="text-[11px] text-white/35 mt-1 max-w-[200px]">
-                              {chatSearchQuery ? 'Try clearing your filter' : 'Launch a mission on the left to start a conversation'}
+                            <p className="text-[11px] text-slate-500 mt-1 max-w-[200px]">
+                              {chatSearchQuery ? 'Try clearing your filter' : 'Launch a mission to start a conversation'}
                             </p>
                           </div>
                         ) : (
@@ -1685,36 +1870,36 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
                               <div
                                 key={session.id}
                                 className={cn(
-                                  "group relative rounded-xl p-3 border transition-all cursor-pointer",
+                                  'group relative rounded-lg border p-2.5 transition-colors cursor-pointer',
                                   isCurrent
-                                    ? "border-[rgba(0,223,129,0.4)] bg-[rgba(0,223,129,0.06)] shadow-[0_0_12px_rgba(0,223,129,0.08)]"
-                                    : "border-[var(--prism-border-card)] bg-black/30 hover:border-white/20 hover:bg-black/40"
+                                    ? 'border-[#00df81]/40 bg-[#00df81]/[0.05]'
+                                    : 'border-white/[0.06] bg-black/25 hover:border-white/15 hover:bg-white/[0.03]'
                                 )}
                                 onClick={() => resumeSession(session.id)}
                               >
-                                <div className="flex items-start justify-between gap-2 mb-1.5">
-                                  <h4 className="text-xs font-semibold text-white group-hover:text-[#00df81] transition-colors truncate flex-1">
+                                <div className="flex items-center justify-between gap-2 mb-1">
+                                  <h4 className="text-xs font-medium text-slate-100 group-hover:text-white truncate flex-1">
                                     {session.title}
                                   </h4>
-                                  <span className="flex-none text-[10px] font-mono px-1.5 py-0.2 rounded bg-white/10 text-white/60">
+                                  <span className="flex-none font-mono text-[10px] text-slate-500">
                                     {msgCount} {msgCount === 1 ? 'msg' : 'msgs'}
                                   </span>
                                 </div>
-                                <div className="flex items-center justify-between text-[10px] font-mono text-white/40">
-                                  <span className="flex items-center gap-1">
+                                <div className="flex items-center justify-between text-[11px] text-slate-500">
+                                  <span className="flex items-center gap-1.5">
                                     {isCurrent && (
                                       <span className="inline-block size-1.5 rounded-full bg-[#00df81]" />
                                     )}
                                     {formatRelativeTime(session.updatedAt || session.createdAt)}
                                   </span>
-                                  <div className="flex items-center gap-1.5 opacity-0 group-hover:opacity-100 transition-opacity">
+                                  <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
                                     <button
                                       type="button"
                                       onClick={(e) => {
                                         e.stopPropagation();
                                         resumeSession(session.id);
                                       }}
-                                      className="px-2 py-0.5 rounded text-[10px] bg-[#00df81]/15 text-[#00df81] hover:bg-[#00df81]/25 transition-colors flex items-center gap-1 cursor-pointer"
+                                      className="rounded px-1.5 py-0.5 text-[11px] text-[#00df81] hover:bg-[#00df81]/10 transition-colors flex items-center gap-0.5 cursor-pointer"
                                     >
                                       Resume <ArrowUpRight className="size-2.5" />
                                     </button>
@@ -1725,7 +1910,7 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
                                         deleteChatSession(session.id);
                                       }}
                                       title="Delete session"
-                                      className="p-1 rounded text-red-400 hover:bg-red-500/10 transition-colors cursor-pointer"
+                                      className="rounded p-1 text-rose-400/70 hover:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer"
                                     >
                                       <Trash2 className="size-3" />
                                     </button>
@@ -1742,20 +1927,11 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
                   {/* Tab 2: BYOK Keys Content */}
                   {launchRightTab === 'byok' && (
                     <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-2.5">
-                      <div className="p-2.5 rounded-xl border border-[rgba(0,223,129,0.2)] bg-[rgba(0,223,129,0.05)] text-xs">
-                        <div className="flex items-center justify-between">
-                          <span className="font-semibold text-white flex items-center gap-1.5">
-                            <KeyRound className="size-3.5 text-[#00df81]" />
-                            Bring Your Own Key (BYOK)
-                          </span>
-                          <span className="font-mono text-[10px] text-[#00df81]">Direct API Access</span>
-                        </div>
-                        <p className="text-[11px] text-white/60 mt-1 leading-relaxed">
-                          Connect your personal API keys for Groq, NVIDIA, OpenAI, Claude, Gemini, OpenRouter, and DeepSeek. Keys remain in local browser storage.
-                        </p>
-                      </div>
+                      <p className="text-[11px] text-slate-400 px-0.5">
+                        Personal API keys stay in local browser storage.
+                      </p>
 
-                      <div className="space-y-1.5">
+                      <div className="divide-y divide-white/[0.06] rounded-lg border border-white/[0.07] bg-black/25">
                         {BYOK_PROVIDERS.map((prov) => {
                           const userKey = storedKeys[prov.id];
                           const hasCustom = Boolean(userKey && userKey.trim().length > 3);
@@ -1764,24 +1940,24 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
                           return (
                             <div
                               key={prov.id}
-                              className="flex items-center justify-between p-2 rounded-lg border border-[var(--prism-border-card)] bg-black/25 hover:border-white/20 transition-all text-xs"
+                              className="flex items-center justify-between px-3 py-2.5 text-xs"
                             >
                               <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                                <div className="flex items-center justify-center size-6 rounded-md bg-white/[0.04] p-1 flex-none border border-white/[0.06]">
+                                <div className="flex size-6 flex-none items-center justify-center rounded-md border border-white/[0.07] bg-white/[0.03] p-1">
                                   {getProviderIcon(prov.id)}
                                 </div>
                                 <div className="truncate flex-1">
                                   <div className="flex items-center gap-1.5">
-                                    <span className="font-medium text-white text-xs">{prov.name}</span>
-                                    <span className="text-[10px] text-white/40 font-mono">({prov.models.length} models)</span>
+                                    <span className="font-medium text-slate-100 text-xs">{prov.name}</span>
+                                    <span className="text-[10px] text-slate-500 font-mono">{prov.models.length}</span>
                                   </div>
-                                  <div className="text-[10px] font-mono text-white/40 truncate">
+                                  <div className="text-[10px] font-mono text-slate-500 truncate">
                                     {hasCustom ? (
-                                      <span className="text-[#00df81] font-semibold">{maskApiKey(userKey)}</span>
+                                      <span className="text-[#00df81]">{maskApiKey(userKey)}</span>
                                     ) : isDefaultAvailable ? (
-                                      <span className="text-amber-400/80">Shared Backend Default</span>
+                                      <span>Shared default</span>
                                     ) : (
-                                      <span>Key required for inference</span>
+                                      <span>Not configured</span>
                                     )}
                                   </div>
                                 </div>
@@ -1790,41 +1966,38 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
                               <button
                                 type="button"
                                 onClick={() => setShowByokModal(true)}
-                                className="flex-none px-2 py-1 rounded text-[10px] font-mono text-white/70 hover:text-white bg-white/[0.04] hover:bg-white/[0.08] transition-colors border border-white/[0.06] cursor-pointer"
+                                className="flex-none rounded-md border border-white/[0.08] bg-white/[0.03] px-2.5 py-1 text-[11px] text-slate-300 transition-colors hover:bg-white/[0.08] hover:text-white cursor-pointer"
                               >
-                                {hasCustom ? 'Edit' : 'Configure'}
+                                {hasCustom ? 'Edit' : 'Add'}
                               </button>
                             </div>
                           );
                         })}
                       </div>
 
-                      <div className="pt-1">
-                        <button
-                          type="button"
-                          onClick={() => setShowByokModal(true)}
-                          className="w-full flex items-center justify-center gap-2 py-2 rounded-xl text-xs font-mono font-bold text-[#06190e] bg-gradient-to-r from-[#00df81] to-[#00b368] shadow-[0_0_16px_rgba(0,223,129,0.25)] hover:shadow-[0_0_22px_rgba(0,223,129,0.4)] transition-all cursor-pointer"
-                        >
-                          <KeyRound className="size-3.5" />
-                          Open Full BYOK Key Manager
-                        </button>
-                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setShowByokModal(true)}
+                        className="w-full flex items-center justify-center gap-1.5 rounded-lg bg-[#00df81] py-2 text-xs font-semibold text-[#06190e] transition-opacity hover:opacity-90 cursor-pointer"
+                      >
+                        <KeyRound className="size-3.5" />
+                        Open Key Manager
+                      </button>
                     </div>
                   )}
 
                   {/* Tab 3: Swarm Config Content */}
                   {launchRightTab === 'config' && (
-                    <div className="flex-1 min-h-0 overflow-y-auto p-3.5 space-y-3 flex flex-col justify-between">
+                    <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-3 flex flex-col justify-between">
                       <div className="space-y-3">
-                        {/* Worker Mesh & Checkpoint */}
-                        <div className="rounded-xl p-3.5" style={{ border: '1px solid var(--prism-border-card)', background: 'var(--prism-board)' }}>
-                          <div className="mb-2.5 flex items-center justify-between">
+                        <div className="rounded-lg border border-white/[0.07] bg-black/25 p-3">
+                          <div className="mb-2 flex items-center justify-between">
                             <div>
-                              <p className="text-xs font-semibold text-white">Worker Mesh Size</p>
-                              <p className="text-[10.5px]" style={{ color: 'var(--prism-muted)' }}>Concurrent sub-agent nodes</p>
+                              <p className="text-xs font-medium text-slate-100">Worker Mesh Size</p>
+                              <p className="text-[11px] text-slate-500">Concurrent sub-agent nodes</p>
                             </div>
-                            <span className="text-sm font-bold font-mono px-2 py-0.5 rounded-lg" style={{ background: 'rgba(0,223,129,0.1)', color: 'var(--prism-primary)' }}>
-                              {maxAgents} Nodes
+                            <span className="font-mono text-xs text-[#00df81]">
+                              {maxAgents} {maxAgents === 1 ? 'node' : 'nodes'}
                             </span>
                           </div>
                           <input
@@ -1834,101 +2007,129 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
                             step={1}
                             value={maxAgents}
                             onChange={(e) => setMaxAgents(Number(e.target.value))}
-                            className="h-1.5 w-full cursor-pointer appearance-none rounded-lg"
-                            style={{ background: 'rgba(255,255,255,0.12)', accentColor: '#00df81' }}
+                            className="h-1.5 w-full cursor-pointer appearance-none rounded-lg bg-white/10 accent-[#00df81]"
                           />
-                          <label
-                            className="mt-3 flex cursor-pointer items-center justify-between rounded-lg p-2.5 transition-colors"
-                            style={{ border: '1px solid var(--prism-border-card)', background: 'var(--prism-card)' }}
-                          >
+                          <label className="mt-3 flex cursor-pointer items-center justify-between border-t border-white/[0.06] pt-2.5">
                             <div>
-                              <span className="block text-xs font-semibold text-white">Human Checkpoint</span>
-                              <span className="text-[10.5px]" style={{ color: 'var(--prism-muted)' }}>Require approval before synthesis</span>
+                              <span className="block text-xs font-medium text-slate-100">Human Checkpoint</span>
+                              <span className="text-[11px] text-slate-500">Pause for approval before synthesis</span>
                             </div>
                             <input
                               type="checkbox"
                               checked={hitl}
                               onChange={(e) => setHitl(e.target.checked)}
-                              className="size-4"
-                              style={{ accentColor: '#00df81' }}
+                              className="size-4 accent-[#00df81]"
                             />
                           </label>
                         </div>
 
-                        {/* Tool Integrations: Gmail MCP */}
-                        <div className="rounded-xl p-3.5" style={{ border: '1px solid var(--prism-border-card)', background: 'var(--prism-board)' }}>
-                          <div className="mb-2.5 flex items-center justify-between">
-                            <span style={labelStyle} className="!mb-0">Tool Integrations</span>
-                            <span className="text-[10px] font-mono text-white/40">OAuth 2.0</span>
+                        <div className="rounded-lg border border-white/[0.07] bg-black/25 p-3">
+                          <div className="mb-2 flex items-center justify-between">
+                            <span className="text-xs font-medium text-slate-100">Integrations</span>
+                            <span className="font-mono text-[10px] text-slate-500">OAuth 2.0</span>
                           </div>
-                          <div className="flex items-center justify-between gap-3 p-3 rounded-lg" style={{ background: 'var(--prism-card)', border: '1px solid var(--prism-border-card)' }}>
-                            <div className="min-w-0 flex-1">
-                              <p className="text-xs font-semibold text-white">Google Workspace / Gmail</p>
-                              <p className="text-[11px] truncate" style={{ color: gmailEmail ? 'var(--prism-primary)' : 'var(--prism-muted)' }}>
-                                {gmailEmail ? `Connected: ${gmailEmail}` : 'Inbox access for research & mail tools'}
-                              </p>
+                          <div className="space-y-2.5 divide-y divide-white/[0.06]">
+                            <div className="flex items-center justify-between gap-3">
+                              <div className="min-w-0 flex-1">
+                                <p className="text-xs font-medium text-slate-200">Google Workspace</p>
+                                <p className={cn('text-[11px] truncate', isGoogleConnected ? 'text-[#00df81]' : 'text-slate-500')}>
+                                  {gmailEmail ? `Connected: ${gmailEmail}` : isGoogleConnected ? 'Connected' : 'Gmail, Drive, Docs, Sheets & Calendar'}
+                                </p>
+                              </div>
+                              {isGoogleConnected ? (
+                                <button
+                                  type="button"
+                                  onClick={handleDisconnectGoogle}
+                                  className="rounded-md px-2.5 py-1 text-[11px] text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer"
+                                >
+                                  Disconnect
+                                </button>
+                              ) : (
+                                <GradientButton
+                                  type="button"
+                                  loading={gmailLoading}
+                                  disabled={gmailLoading}
+                                  variant="emerald"
+                                  className="h-7 px-3 text-xs"
+                                  onClick={async () => {
+                                    setGmailLoading(true);
+                                    try {
+                                      await connectGmail();
+                                    } catch (e) {
+                                      console.error(e);
+                                    } finally {
+                                      setGmailLoading(false);
+                                    }
+                                  }}
+                                >
+                                  {gmailLoading ? 'Connecting…' : 'Connect'}
+                                </GradientButton>
+                              )}
                             </div>
-                            {gmailEmail ? (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const uid = getGmailUserId();
-                                  if (uid) {
-                                    fetch('/api/auth/google/status', {
-                                      method: 'POST',
-                                      headers: { 'Content-Type': 'application/json' },
-                                      body: JSON.stringify({ user_id: uid }),
-                                    }).catch(() => {});
-                                  }
-                                  localStorage.removeItem('prism_gmail_user_id');
-                                  localStorage.removeItem('prism_gmail_email');
-                                  setGmailEmail(null);
-                                }}
-                                className="rounded-lg px-2.5 py-1 text-[11px] font-mono text-red-400 hover:bg-red-500/10 transition-colors cursor-pointer"
-                              >
-                                Disconnect
-                              </button>
-                            ) : (
-                              <GradientButton
-                                type="button"
-                                loading={gmailLoading}
-                                disabled={gmailLoading}
-                                variant="emerald"
-                                className="h-8 px-3 text-xs"
-                                onClick={async () => {
-                                  setGmailLoading(true);
-                                  try {
-                                    await connectGmail();
-                                  } catch (e) {
-                                    console.error(e);
-                                  } finally {
-                                    setGmailLoading(false);
-                                  }
-                                }}
-                              >
-                                {gmailLoading ? 'Connecting...' : 'Connect'}
-                              </GradientButton>
-                            )}
+
+                            <div className="flex items-center justify-between gap-3 pt-2.5">
+                              <div className="min-w-0 flex-1">
+                                <p className="text-xs font-medium text-slate-200">GitHub</p>
+                                <p className={cn('text-[11px] truncate', isGithubConnected ? 'text-[#00df81]' : 'text-slate-500')}>
+                                  {githubLogin ? `Connected: @${githubLogin}` : isGithubConnected ? 'Connected' : 'Repos, issues & code search'}
+                                </p>
+                              </div>
+                              {isGithubConnected ? (
+                                <button
+                                  type="button"
+                                  onClick={handleDisconnectGithub}
+                                  className="rounded-md px-2.5 py-1 text-[11px] text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer"
+                                >
+                                  Disconnect
+                                </button>
+                              ) : (
+                                <GradientButton
+                                  type="button"
+                                  loading={githubLoading}
+                                  disabled={githubLoading}
+                                  variant="emerald"
+                                  className="h-7 px-3 text-xs"
+                                  onClick={async () => {
+                                    setGithubLoading(true);
+                                    try {
+                                      await connectGithub();
+                                    } catch (e) {
+                                      console.error(e);
+                                    } finally {
+                                      setGithubLoading(false);
+                                    }
+                                  }}
+                                >
+                                  {githubLoading ? 'Connecting…' : 'Connect'}
+                                </GradientButton>
+                              )}
+                            </div>
                           </div>
                         </div>
                       </div>
 
-                      {/* Architecture spec footer */}
-                      <div className="p-3 rounded-xl flex items-center justify-between text-xs" style={{ background: 'rgba(0,0,0,0.3)', border: '1px solid var(--prism-border-card)' }}>
+                      <div className="flex items-center justify-between border-t border-white/[0.06] pt-2.5 text-[11px] text-slate-500">
                         <div className="flex items-center gap-2">
-                          <span className="size-2 rounded-full" style={{ background: backendOnline ? '#00df81' : '#f87171' }} />
-                          <span className="font-mono text-white/60 text-[11px]">
-                            {backendOnline ? 'Distributed Graph Engine Active' : 'Backend Engine Offline'}
-                          </span>
+                          <span className={cn('size-1.5 rounded-full', backendOnline ? 'bg-[#00df81]' : 'bg-rose-400')} />
+                          <span>{backendOnline ? 'Graph engine online' : 'Engine offline'}</span>
                         </div>
-                        <span className="font-mono text-[10px] text-white/40">
-                          DAG v2.0
-                        </span>
+                        <span className="font-mono text-[10px]">DAG v2.0</span>
                       </div>
                     </div>
                   )}
                 </div>
               </form>
+        </div>
+
+        <div className={`h-full min-h-0 ${activeView === 'workspace' ? 'block' : 'hidden'}`}>
+          <CodeWorkspace
+            objective={objective}
+            onObjectiveChange={setObjective}
+            onRunMission={() => handleLaunch(undefined)}
+            onClose={() => setActiveView('launch')}
+            onOpenSettings={() => setActiveView('settings')}
+            githubConfigured={mcpTokens.some((token) => /github/i.test(token.key) && token.configured)}
+          />
         </div>
 
         {/* ═══════ RUNS VIEW ═══════ */}
@@ -1939,18 +2140,18 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
                 style={{ borderRight: '1px solid var(--prism-border-card)' }}
               >
                 {/* Stats bar */}
-                <div className="grid grid-cols-3 gap-1.5 p-2 flex-shrink-0" style={{ borderBottom: '1px solid var(--prism-border-card)' }}>
-                  <div className="layer-row !p-1.5 text-center">
-                    <p style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: '9px', letterSpacing: '0.08em', textTransform: 'uppercase' as const, color: 'var(--prism-muted)' }}>Runs</p>
-                    <p className="text-base font-semibold text-white">{agents.length}</p>
+                <div className="grid grid-cols-3 gap-1.5 border-b border-white/[0.07] p-2.5 flex-shrink-0">
+                  <div className="rounded-lg border border-white/[0.06] bg-white/[0.02] py-1.5 text-center">
+                    <p className="font-mono text-[10px] uppercase tracking-wider text-slate-500">Runs</p>
+                    <p className="text-sm font-semibold text-white">{agents.length}</p>
                   </div>
-                  <div className="layer-row !p-1.5 text-center" style={{ borderColor: 'rgba(0,223,129,0.2)', background: 'rgba(0,223,129,0.04)' }}>
-                    <p style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: '9px', letterSpacing: '0.08em', textTransform: 'uppercase' as const, color: 'var(--prism-primary)' }}>Active</p>
-                    <p className="text-base font-semibold" style={{ color: 'var(--prism-primary)' }}>{activeAgents}</p>
+                  <div className="rounded-lg border border-white/[0.06] bg-white/[0.02] py-1.5 text-center">
+                    <p className="font-mono text-[10px] uppercase tracking-wider text-slate-500">Active</p>
+                    <p className="text-sm font-semibold text-[#00df81]">{activeAgents}</p>
                   </div>
-                  <div className="layer-row !p-1.5 text-center">
-                    <p style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: '9px', letterSpacing: '0.08em', textTransform: 'uppercase' as const, color: 'var(--prism-muted)' }}>Done</p>
-                    <p className="text-base font-semibold text-white">{completedAgents}</p>
+                  <div className="rounded-lg border border-white/[0.06] bg-white/[0.02] py-1.5 text-center">
+                    <p className="font-mono text-[10px] uppercase tracking-wider text-slate-500">Done</p>
+                    <p className="text-sm font-semibold text-white">{completedAgents}</p>
                   </div>
                 </div>
 
@@ -2562,20 +2763,16 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
         <div className={`h-full min-h-0 overflow-y-auto p-4 flex flex-col gap-3.5 ${activeView === 'settings' ? 'flex' : 'hidden'}`}>
           {/* Top Row: Primary 5 MCP Server Cards (Figma, Google Drive, Gmail, GitHub, Filesystem) */}
           <div className="flex-shrink-0">
-            <div className="mb-2 flex items-center justify-between">
+            <div className="mb-2.5 flex items-center justify-between">
               <div>
-                <h3 className="text-sm font-bold text-white flex items-center gap-2">
-                  <Cpu className="size-4 text-emerald-400" />
-                  Model Context Protocol (MCP) Hub
-                </h3>
-                <p className="text-[11px] text-white/50">
-                  Arrange and configure tool providers for swarm sub-agents. Click any server to inspect capabilities or attach credentials.
+                <h3 className="text-sm font-semibold text-slate-100">MCP Servers</h3>
+                <p className="text-xs text-slate-400">
+                  Select a provider to inspect tools or attach credentials.
                 </p>
               </div>
-              <div className="hidden sm:flex items-center gap-2 text-[11px] font-mono text-white/50">
-                <span className="inline-block size-2 rounded-full bg-emerald-400 animate-pulse" />
-                <span>5 Core MCPs Available</span>
-              </div>
+              <span className="hidden sm:inline font-mono text-[11px] text-slate-500">
+                5 providers
+              </span>
             </div>
 
             {/* 5 Server Cards Grid */}
@@ -2595,62 +2792,41 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
                         handleMcpServerChange(server.id);
                       }
                     }}
-                    className={`group relative flex flex-col justify-between rounded-xl p-3 cursor-pointer transition-all duration-200 select-none ${
+                    className={cn(
+                      'group relative flex flex-col justify-between rounded-xl border p-3 cursor-pointer transition-colors select-none',
                       isSelected
-                        ? 'ring-1 ring-emerald-500/80 shadow-[0_0_20px_rgba(0,223,129,0.18)] bg-gradient-to-b from-white/[0.08] to-white/[0.02]'
-                        : 'hover:border-white/20 bg-white/[0.02] hover:bg-white/[0.04]'
-                    }`}
-                    style={{
-                      border: isSelected ? '1px solid #00DF81' : '1px solid var(--prism-border-card)',
-                      backdropFilter: 'blur(8px)',
-                    }}
+                        ? 'border-[#00df81]/50 bg-[#00df81]/[0.05]'
+                        : 'border-white/[0.07] bg-white/[0.02] hover:border-white/15 hover:bg-white/[0.04]'
+                    )}
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div className="flex items-center gap-2.5 min-w-0">
-                        <div
-                          className="flex size-9 items-center justify-center rounded-lg flex-shrink-0 transition-transform group-hover:scale-105"
-                          style={{
-                            background: 'rgba(255, 255, 255, 0.05)',
-                            border: '1px solid rgba(255, 255, 255, 0.08)',
-                            boxShadow: `0 0 15px ${server.glowColor}`,
-                          }}
-                        >
-                          {renderMcpServerIcon(server.id, 'size-5')}
+                        <div className="flex size-8 items-center justify-center rounded-lg border border-white/[0.08] bg-white/[0.04] flex-shrink-0">
+                          {renderMcpServerIcon(server.id, 'size-4')}
                         </div>
                         <div className="min-w-0 flex-1">
-                          <div className="text-xs font-bold text-white truncate flex items-center gap-1">
+                          <div className="text-xs font-semibold text-slate-100 truncate">
                             {server.displayName}
                           </div>
-                          <div className="text-[10px] text-white/40 truncate">
+                          <div className="text-[11px] text-slate-500 truncate">
                             {server.subtitle}
                           </div>
                         </div>
                       </div>
                       <span
-                        className="rounded-full px-1.5 py-0.5 text-[9px] font-mono font-medium flex-shrink-0"
-                        style={{
-                          background: configured ? 'rgba(0,223,129,0.12)' : 'rgba(251,191,36,0.1)',
-                          color: configured ? 'var(--prism-primary)' : '#fbbf24',
-                          border: `1px solid ${configured ? 'rgba(0,223,129,0.25)' : 'rgba(251,191,36,0.25)'}`,
-                        }}
+                        className={cn(
+                          'rounded-full px-1.5 py-0.5 font-mono text-[10px] flex-shrink-0',
+                          configured ? 'text-[#00df81]' : 'text-amber-400'
+                        )}
                       >
-                        {configured ? (server.isBuiltIn ? 'Active' : 'Configured') : 'Setup'}
+                        {configured ? (server.isBuiltIn ? 'Active' : 'Ready') : 'Setup'}
                       </span>
                     </div>
 
-                    <p className="mt-2 text-[11px] leading-snug line-clamp-2 text-white/50">
-                      {server.description}
-                    </p>
-
-                    <div className="mt-2.5 flex items-center justify-between border-t border-white/[0.05] pt-2 text-[10px]">
-                      <span className="font-mono text-white/30">
-                        {server.tools.length} tools • {server.transport}
-                      </span>
-                      <span
-                        className="font-medium transition-colors"
-                        style={{ color: isSelected ? 'var(--prism-primary)' : 'rgba(255,255,255,0.6)' }}
-                      >
-                        {isSelected ? 'Selected ✓' : 'Configure →'}
+                    <div className="mt-3 flex items-center justify-between border-t border-white/[0.05] pt-2 text-[11px] text-slate-500">
+                      <span className="font-mono">{server.tools.length} tools</span>
+                      <span className={isSelected ? 'text-[#00df81]' : 'text-slate-400 group-hover:text-slate-200'}>
+                        {isSelected ? 'Selected' : 'Configure'}
                       </span>
                     </div>
                   </div>
@@ -2791,16 +2967,31 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
                           </div>
 
                           <div className="flex items-center gap-2 flex-shrink-0">
-                            <span
-                              className="rounded-full px-2 py-0.5 text-[10px]"
-                              style={{
-                                fontFamily: "'JetBrains Mono', monospace",
-                                background: token.configured ? 'rgba(0,223,129,0.1)' : 'rgba(251,191,36,0.1)',
-                                color: token.configured ? 'var(--prism-primary)' : '#fbbf24',
-                              }}
-                            >
-                              {token.configured ? 'configured' : 'missing'}
-                            </span>
+                            {(() => {
+                              const upperKey = token.key.toUpperCase();
+                              const coveredByGoogleOauth =
+                                isGoogleConnected &&
+                                ['GMAIL_CLIENT_SECRET', 'GOOGLE_CLIENT_ID', 'GOOGLE_DRIVE_CREDENTIALS'].includes(
+                                  upperKey,
+                                );
+                              const coveredByGithubOauth =
+                                isGithubConnected &&
+                                ['GITHUB_PERSONAL_ACCESS_TOKEN', 'GITHUB_TOKEN'].includes(upperKey);
+                              const coveredByOauth = coveredByGoogleOauth || coveredByGithubOauth;
+                              const isReady = token.configured || coveredByOauth;
+                              return (
+                                <span
+                                  className="rounded-full px-2 py-0.5 text-[10px]"
+                                  style={{
+                                    fontFamily: "'JetBrains Mono', monospace",
+                                    background: isReady ? 'rgba(0,223,129,0.1)' : 'rgba(251,191,36,0.1)',
+                                    color: isReady ? 'var(--prism-primary)' : '#fbbf24',
+                                  }}
+                                >
+                                  {token.configured ? 'configured' : coveredByOauth ? 'oauth' : 'missing'}
+                                </span>
+                              );
+                            })()}
                             <button
                               type="button"
                               onClick={(e) => {
@@ -2996,109 +3187,205 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
                     )}
                   </div>
 
-                  {/* Environment Variable Key */}
-                  <div>
-                    <label style={labelStyle}>Environment Variable Key</label>
-                    <input
-                      type="text"
-                      value={mcpEnvKey}
-                      onChange={(e) => setMcpEnvKey(e.target.value.toUpperCase())}
-                      placeholder={currentServerMeta.primaryEnvKey}
-                      style={inputStyle}
-                    />
-
-                    {/* Quick-select pills for recommended keys */}
-                    {currentServerMeta.envKeys.length > 0 && (
-                      <div className="mt-1.5 flex flex-wrap gap-1.5">
-                        {currentServerMeta.envKeys.map((env) => (
-                          <button
-                            key={env.key}
-                            type="button"
-                            onClick={() => setMcpEnvKey(env.key)}
-                            className={`rounded-md px-2 py-0.5 text-[10px] font-mono transition-all ${
-                              mcpEnvKey === env.key
-                                ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
-                                : 'bg-white/[0.04] text-white/50 border border-white/[0.06] hover:bg-white/10 hover:text-white'
-                            }`}
-                          >
-                            {env.key}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Secret Token Input */}
-                  <div>
-                    <div className="flex items-center justify-between mb-1">
-                      <label style={{ ...labelStyle, marginBottom: 0 }}>
-                        {selectedMcpServer === 'filesystem' ? 'Allowed Directories' : 'Secret API Token / Credential'}
-                      </label>
-                      {selectedMcpServer !== 'filesystem' && (
-                        <button
-                          type="button"
-                          onClick={() => setShowPassword(!showPassword)}
-                          className="flex items-center gap-1 text-[10px] text-white/40 hover:text-white transition-colors"
-                        >
-                          {showPassword ? <EyeOff className="size-3" /> : <Eye className="size-3" />}
-                          <span>{showPassword ? 'Hide' : 'Reveal'}</span>
-                        </button>
-                      )}
-                    </div>
-
-                    <input
-                      type={showPassword || selectedMcpServer === 'filesystem' ? 'text' : 'password'}
-                      value={mcpToken}
-                      onChange={(e) => setMcpToken(e.target.value)}
-                      placeholder={
-                        currentServerMeta.envKeys[0]?.placeholder ||
-                        'Paste secret credentials or API token...'
-                      }
-                      style={inputStyle}
-                    />
-                  </div>
-
-                  {/* Gmail Special: 1-Click OAuth Connection */}
-                  {selectedMcpServer === 'gmail' && (
+                  {/* Shared Google Workspace 1-Click OAuth (Gmail, Drive, Docs, Sheets, Calendar) */}
+                  {(selectedMcpServer === 'gmail' || selectedMcpServer === 'google_drive') && (
                     <div
-                      className="rounded-xl p-3 text-xs"
-                      style={{
-                        border: '1px solid rgba(234, 67, 53, 0.25)',
-                        background: 'rgba(234, 67, 53, 0.05)',
-                      }}
+                      className={cn(
+                        'rounded-xl border p-3 text-xs',
+                        isGoogleConnected
+                          ? 'border-[#00df81]/30 bg-[#00df81]/[0.05]'
+                          : 'border-white/[0.1] bg-white/[0.03]'
+                      )}
                     >
                       <div className="flex items-center justify-between gap-2 mb-1.5">
-                        <span className="font-semibold text-white/90 flex items-center gap-1.5">
-                          {renderMcpServerIcon('gmail', 'size-4')}
-                          1-Click Google OAuth
+                        <span className="font-semibold text-slate-100 flex items-center gap-1.5">
+                          {renderMcpServerIcon(selectedMcpServer, 'size-4')}
+                          Google Workspace OAuth
                         </span>
-                        {gmailConnected && (
-                          <span className="text-[10px] font-mono text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full">
-                            Connected ✓
+                        {isGoogleConnected && (
+                          <span className="text-[10px] font-mono text-[#00df81] bg-[#00df81]/10 px-2 py-0.5 rounded-full">
+                            Connected
                           </span>
                         )}
                       </div>
-                      <p className="text-[11px] text-white/50 mb-2.5">
-                        Sign in with your Google account to grant direct email read, draft, and thread access.
+                      <p className="text-[11px] text-slate-400 mb-2.5 leading-relaxed">
+                        {isGoogleConnected
+                          ? `Signed in${gmailEmail ? ` as ${gmailEmail}` : ''}. Shared access is active for Gmail, Drive, Docs, Sheets & Calendar.`
+                          : 'One sign-in grants shared access to Gmail, Drive, Docs, Sheets & Calendar.'}
                       </p>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={handleConnectGmail}
+                          disabled={connectingGmail}
+                          className={cn(
+                            'inline-flex flex-1 items-center justify-center gap-2 rounded-lg px-3 py-2 text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50',
+                            isGoogleConnected
+                              ? 'border border-white/[0.12] bg-white/[0.05] text-slate-100 hover:bg-white/[0.1]'
+                              : 'bg-[#00df81] text-[#06190e] hover:opacity-90'
+                          )}
+                        >
+                          {connectingGmail ? (
+                            <RefreshCw className="size-3.5 animate-spin" />
+                          ) : (
+                            renderMcpServerIcon(selectedMcpServer, 'size-3.5')
+                          )}
+                          <span>{isGoogleConnected ? 'Reconnect' : 'Connect Google Account'}</span>
+                        </button>
+                        {isGoogleConnected && (
+                          <button
+                            type="button"
+                            onClick={handleDisconnectGoogle}
+                            className="rounded-lg border border-rose-500/25 bg-rose-500/10 px-3 py-2 text-xs font-medium text-rose-400 transition-colors hover:bg-rose-500/20 cursor-pointer"
+                          >
+                            Disconnect
+                          </button>
+                        )}
+                      </div>
+
                       <button
                         type="button"
-                        onClick={handleConnectGmail}
-                        disabled={connectingGmail}
-                        className="inline-flex w-full items-center justify-center gap-2 rounded-lg px-3 py-2 text-xs font-semibold transition-all"
-                        style={{
-                          background: 'linear-gradient(135deg, #EA4335, #C5221F)',
-                          color: '#fff',
-                        }}
+                        onClick={() => setShowManualGoogleOverride((prev) => !prev)}
+                        className="mt-2.5 text-[11px] text-slate-500 hover:text-slate-300 transition-colors cursor-pointer"
                       >
-                        {connectingGmail ? (
-                          <RefreshCw className="size-3.5 animate-spin" />
-                        ) : (
-                          renderMcpServerIcon('gmail', 'size-3.5')
-                        )}
-                        <span>{gmailConnected ? 'Reconnect Google Account' : 'Connect with Google Account'}</span>
+                        {showManualGoogleOverride ? 'Hide manual key override' : 'Use manual key override (optional)'}
                       </button>
                     </div>
+                  )}
+
+                  {/* GitHub 1-Click OAuth */}
+                  {selectedMcpServer === 'github' && (
+                    <div
+                      className={cn(
+                        'rounded-xl border p-3 text-xs',
+                        isGithubConnected
+                          ? 'border-[#00df81]/30 bg-[#00df81]/[0.05]'
+                          : 'border-white/[0.1] bg-white/[0.03]'
+                      )}
+                    >
+                      <div className="flex items-center justify-between gap-2 mb-1.5">
+                        <span className="font-semibold text-slate-100 flex items-center gap-1.5">
+                          {renderMcpServerIcon('github', 'size-4')}
+                          GitHub OAuth
+                        </span>
+                        {isGithubConnected && (
+                          <span className="text-[10px] font-mono text-[#00df81] bg-[#00df81]/10 px-2 py-0.5 rounded-full">
+                            Connected
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[11px] text-slate-400 mb-2.5 leading-relaxed">
+                        {isGithubConnected
+                          ? `Signed in${githubLogin ? ` as @${githubLogin}` : ''}. Access is active for repositories, issues & code search.`
+                          : 'Sign in with your GitHub account — no personal access token required.'}
+                      </p>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={handleConnectGithub}
+                          disabled={connectingGithub}
+                          className={cn(
+                            'inline-flex flex-1 items-center justify-center gap-2 rounded-lg px-3 py-2 text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50',
+                            isGithubConnected
+                              ? 'border border-white/[0.12] bg-white/[0.05] text-slate-100 hover:bg-white/[0.1]'
+                              : 'bg-[#00df81] text-[#06190e] hover:opacity-90'
+                          )}
+                        >
+                          {connectingGithub ? (
+                            <RefreshCw className="size-3.5 animate-spin" />
+                          ) : (
+                            renderMcpServerIcon('github', 'size-3.5')
+                          )}
+                          <span>{isGithubConnected ? 'Reconnect' : 'Connect GitHub Account'}</span>
+                        </button>
+                        {isGithubConnected && (
+                          <button
+                            type="button"
+                            onClick={handleDisconnectGithub}
+                            className="rounded-lg border border-rose-500/25 bg-rose-500/10 px-3 py-2 text-xs font-medium text-rose-400 transition-colors hover:bg-rose-500/20 cursor-pointer"
+                          >
+                            Disconnect
+                          </button>
+                        )}
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => setShowManualGithubOverride((prev) => !prev)}
+                        className="mt-2.5 text-[11px] text-slate-500 hover:text-slate-300 transition-colors cursor-pointer"
+                      >
+                        {showManualGithubOverride ? 'Hide manual token override' : 'Use manual token override (optional)'}
+                      </button>
+                    </div>
+                  )}
+
+                  {/* Manual Environment Variable Key & Secret Token (hidden by default for OAuth servers) */}
+                  {(
+                    (selectedMcpServer !== 'gmail' && selectedMcpServer !== 'google_drive' && selectedMcpServer !== 'github') ||
+                    ((selectedMcpServer === 'gmail' || selectedMcpServer === 'google_drive') && showManualGoogleOverride) ||
+                    (selectedMcpServer === 'github' && showManualGithubOverride)
+                  ) && (
+                    <>
+                      <div>
+                        <label style={labelStyle}>Environment Variable Key</label>
+                        <input
+                          type="text"
+                          value={mcpEnvKey}
+                          onChange={(e) => setMcpEnvKey(e.target.value.toUpperCase())}
+                          placeholder={currentServerMeta.primaryEnvKey}
+                          style={inputStyle}
+                        />
+
+                        {/* Quick-select pills for recommended keys */}
+                        {currentServerMeta.envKeys.length > 0 && (
+                          <div className="mt-1.5 flex flex-wrap gap-1.5">
+                            {currentServerMeta.envKeys.map((env) => (
+                              <button
+                                key={env.key}
+                                type="button"
+                                onClick={() => setMcpEnvKey(env.key)}
+                                className={`rounded-md px-2 py-0.5 text-[10px] font-mono transition-all ${
+                                  mcpEnvKey === env.key
+                                    ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                                    : 'bg-white/[0.04] text-white/50 border border-white/[0.06] hover:bg-white/10 hover:text-white'
+                                }`}
+                              >
+                                {env.key}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+
+                      <div>
+                        <div className="flex items-center justify-between mb-1">
+                          <label style={{ ...labelStyle, marginBottom: 0 }}>
+                            {selectedMcpServer === 'filesystem' ? 'Allowed Directories' : 'Secret API Token / Credential'}
+                          </label>
+                          {selectedMcpServer !== 'filesystem' && (
+                            <button
+                              type="button"
+                              onClick={() => setShowPassword(!showPassword)}
+                              className="flex items-center gap-1 text-[10px] text-white/40 hover:text-white transition-colors"
+                            >
+                              {showPassword ? <EyeOff className="size-3" /> : <Eye className="size-3" />}
+                              <span>{showPassword ? 'Hide' : 'Reveal'}</span>
+                            </button>
+                          )}
+                        </div>
+
+                        <input
+                          type={showPassword || selectedMcpServer === 'filesystem' ? 'text' : 'password'}
+                          value={mcpToken}
+                          onChange={(e) => setMcpToken(e.target.value)}
+                          placeholder={
+                            currentServerMeta.envKeys[0]?.placeholder ||
+                            'Paste secret credentials or API token...'
+                          }
+                          style={inputStyle}
+                        />
+                      </div>
+                    </>
                   )}
 
                   {/* Filesystem Special: Built-in local workspace reminder */}
@@ -3172,18 +3459,24 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
                     </p>
                   )}
 
-                  <GradientButton
-                    type="submit"
-                    loading={savingMcpToken}
-                    disabled={savingMcpToken || !mcpEnvKey.trim() || !mcpToken.trim()}
-                    variant="emerald"
-                    className="h-10 w-full text-xs font-bold mt-1"
-                    icon={<KeyRound className="size-3.5" />}
-                  >
-                    {savingMcpToken
-                      ? 'Saving Credentials...'
-                      : `Save ${currentServerMeta.displayName} Credentials`}
-                  </GradientButton>
+                  {(
+                    (selectedMcpServer !== 'gmail' && selectedMcpServer !== 'google_drive' && selectedMcpServer !== 'github') ||
+                    ((selectedMcpServer === 'gmail' || selectedMcpServer === 'google_drive') && showManualGoogleOverride) ||
+                    (selectedMcpServer === 'github' && showManualGithubOverride)
+                  ) && (
+                    <GradientButton
+                      type="submit"
+                      loading={savingMcpToken}
+                      disabled={savingMcpToken || !mcpEnvKey.trim() || !mcpToken.trim()}
+                      variant="emerald"
+                      className="h-10 w-full text-xs font-bold mt-1"
+                      icon={<KeyRound className="size-3.5" />}
+                    >
+                      {savingMcpToken
+                        ? 'Saving Credentials...'
+                        : `Save ${currentServerMeta.displayName} Credentials`}
+                    </GradientButton>
+                  )}
                 </form>
               </div>
 

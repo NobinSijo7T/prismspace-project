@@ -229,24 +229,24 @@ export const MCP_SERVER_REGISTRY: Record<string, McpServerMeta> = {
     displayName: 'Google Drive',
     subtitle: 'Docs, Sheets & Cloud Storage',
     category: 'storage',
-    transport: 'stdio',
-    defaultCommand: 'npx',
-    defaultArgs: ['-y', '@modelcontextprotocol/server-gdrive'],
-    description: 'Search, read, create, and manage Google Docs, Sheets, Slides, and Drive folder structures.',
+    transport: 'oauth',
+    defaultCommand: 'python',
+    defaultArgs: ['google_oauth.py'],
+    description: 'Search, read, create, and manage Google Docs, Sheets, and Drive files using your shared Google OAuth connection.',
     longDescription:
-      'Seamlessly connect agents to your team’s Google Drive. Read specifications, extract spreadsheets data, index project assets, and export markdown summaries directly.',
+      'Shares your 1-Click Google Workspace OAuth connection with Gmail, Docs, Sheets, and Calendar. Read specifications, extract spreadsheet data, and create files without a separate credential.',
     primaryEnvKey: 'GOOGLE_DRIVE_CREDENTIALS',
     envKeys: [
       {
         key: 'GOOGLE_DRIVE_CREDENTIALS',
-        label: 'Service Account or OAuth Credentials',
-        description: 'JSON credential string or path to Google Cloud service account key',
+        label: 'Service Account or OAuth Token (Optional)',
+        description: 'Optional override — not needed when connected via Google Workspace OAuth',
         placeholder: '{"type": "service_account", ...}',
         recommended: true,
       },
       {
         key: 'GDRIVE_API_KEY',
-        label: 'Google Drive API Key',
+        label: 'Google Drive API Key (Optional)',
         description: 'Public read-only key for shared public drive folders',
         placeholder: 'AIzaSy...',
       },
@@ -274,7 +274,7 @@ export const MCP_SERVER_REGISTRY: Record<string, McpServerMeta> = {
     ],
     brandColor: '#0066DA',
     glowColor: 'rgba(0, 102, 218, 0.35)',
-    badgeText: 'Cloud Sync',
+    badgeText: 'Shared OAuth',
     docsUrl: 'https://developers.google.com/drive/api/v3/about-sdk',
   },
 
@@ -287,9 +287,9 @@ export const MCP_SERVER_REGISTRY: Record<string, McpServerMeta> = {
     transport: 'oauth',
     defaultCommand: 'python',
     defaultArgs: ['google_oauth.py'],
-    description: 'Read, search, draft, and send emails, manage labels and threads via Google OAuth.',
+    description: 'Read, search, draft, and send emails via Google OAuth (shared with Drive, Docs, Sheets & Calendar).',
     longDescription:
-      'Per-user Gmail integration running over Google OAuth. Agents can scan customer updates, summarize unread threads, craft responses, and dispatch notifications with human-in-the-loop review.',
+      'Shared per-user Google Workspace OAuth integration. One sign-in enables Gmail, Google Drive, Google Docs, Google Sheets, and Google Calendar tools for your swarm.',
     primaryEnvKey: 'GMAIL_CLIENT_SECRET',
     envKeys: [
       {
@@ -345,18 +345,18 @@ export const MCP_SERVER_REGISTRY: Record<string, McpServerMeta> = {
     displayName: 'GitHub',
     subtitle: 'Repositories, PRs & Codebase',
     category: 'developer',
-    transport: 'stdio',
-    defaultCommand: 'npx',
-    defaultArgs: ['-y', '@modelcontextprotocol/server-github'],
-    description: 'Access repositories, code trees, pull requests, issues, commits, branches, and code reviews.',
+    transport: 'oauth',
+    defaultCommand: 'python',
+    defaultArgs: ['github_oauth.py'],
+    description: 'Sign in with GitHub OAuth to access repositories, code search, issues, and PRs without creating tokens.',
     longDescription:
-      'Direct link to your GitHub repositories. Swarm agents can inspect open issues, examine pull request diffs, search across repositories, and create branches or PRs autonomously.',
+      'Direct 1-Click GitHub OAuth link to your repositories. Swarm agents can inspect open issues, examine pull request diffs, search across repositories, and collaborate autonomously without manual PAT setup.',
     primaryEnvKey: 'GITHUB_PERSONAL_ACCESS_TOKEN',
     envKeys: [
       {
         key: 'GITHUB_PERSONAL_ACCESS_TOKEN',
-        label: 'Personal Access Token (classic or fine-grained)',
-        description: 'Generate with "repo", "read:org", and "workflow" scopes at github.com/settings/tokens',
+        label: 'Personal Access Token (Optional)',
+        description: 'Optional override — not needed when signed in via GitHub OAuth',
         placeholder: 'ghp_... or github_pat_...',
         recommended: true,
       },
@@ -396,7 +396,7 @@ export const MCP_SERVER_REGISTRY: Record<string, McpServerMeta> = {
     ],
     brandColor: '#FFFFFF',
     glowColor: 'rgba(255, 255, 255, 0.25)',
-    badgeText: 'Git Core',
+    badgeText: '1-Click OAuth',
     docsUrl: 'https://github.com/settings/tokens',
   },
 

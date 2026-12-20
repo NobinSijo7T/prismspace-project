@@ -51,11 +51,9 @@ export const BYOK_PROVIDERS: ByokProviderConfig[] = [
     description: 'Ultra-low latency LPU engine for lightning inference.',
     color: '#F55036',
     models: [
-      { id: 'llama-3.3-70b-versatile', name: 'LLaMA 3.3 70B Versatile', badge: 'Ultra-Fast', recommended: true, description: 'Default high-accuracy, 128k context model' },
-      { id: 'llama3-70b-8192', name: 'LLaMA 3 70B (8k)', badge: 'Low Latency', description: 'Blazing fast code review and execution' },
-      { id: 'mixtral-8x7b-32768', name: 'Mixtral 8x7B (32k)', badge: 'Long Context', description: 'Excellent MoE reasoning with large buffer' },
-      { id: 'gemma2-9b-it', name: 'Gemma 2 9B IT', badge: 'Lightweight', description: 'Fast concise structured generation' },
-      { id: 'deepseek-r1-distill-llama-70b', name: 'DeepSeek R1 Distill 70B', badge: 'Reasoning', description: 'Deep reasoning distilled into LLaMA architecture' },
+      { id: 'openai/gpt-oss-120b', name: 'GPT-OSS 120B (Groq)', badge: 'Recommended', recommended: true, description: 'Fast high-accuracy open-weight model on Groq LPUs' },
+      { id: 'openai/gpt-oss-20b', name: 'GPT-OSS 20B (Groq)', badge: 'Ultra-Fast', description: 'Lightweight low-latency model on Groq LPUs' },
+      { id: 'qwen/qwen3.8-27b', name: 'Qwen 3.8 27B (Groq)', badge: 'Balanced', description: 'Strong reasoning and tool-calling performance' },
     ],
   },
   {
@@ -310,6 +308,82 @@ export function getAllPromptModels(keysMap?: Record<string, string>): {
   }
 
   return models;
+}
+
+const ROLE_PROVIDER_PRIORITY: Record<'planner' | 'analyst' | 'verifier', ByokProviderId[]> = {
+  planner: ['anthropic', 'openai', 'google', 'deepseek', 'openrouter', 'nvidia', 'groq'],
+  analyst: ['openai', 'google', 'nvidia', 'anthropic', 'openrouter', 'deepseek', 'groq'],
+  verifier: ['groq', 'google', 'openai', 'nvidia', 'anthropic', 'openrouter', 'deepseek'],
+};
+
+function pickModelForRole(
+  providerId: ByokProviderId,
+  role: 'planner' | 'analyst' | 'verifier',
+  usedModels: Set<string>,
+): string | null {
+  const cfg = BYOK_PROVIDERS.find((p) => p.id === providerId);
+  if (!cfg || cfg.models.length === 0) return null;
+
+  const unused = cfg.models.filter((m) => !usedModels.has(m.id));
+  const pool = unused.length > 0 ? unused : cfg.models;
+
+  if (role === 'verifier') {
+    const fast = pool.find((m) =>
+      /flash|mini|20b|haiku|instant|chat|lightning/i.test(`${m.id} ${m.badge || ''}`),
+    );
+    if (fast) return fast.id;
+  }
+
+  if (role === 'analyst') {
+    const secondary = unused.find((m) => !m.recommended) || pool[0];
+    if (secondary && usedModels.size > 0 && pool.length > 1) {
+      return secondary.id;
+    }
+  }
+
+  const recommended = pool.find((m) => m.recommended);
+  return (recommended || pool[0]).id;
+}
+
+/**
+ * Intelligently assign distinct, role-matched models across swarm nodes
+ * using only providers that already have BYOK keys configured.
+ */
+export function getIntelligentByokWorkerModels(
+  keysMap?: Record<string, string>,
+  count = 3,
+): string[] {
+  const keys = keysMap ?? getAllStoredApiKeys();
+  const configured = BYOK_PROVIDERS
+    .filter((p) => Boolean(keys[p.id] && keys[p.id].trim().length > 3))
+    .map((p) => p.id);
+
+  const fallback = 'nvidia/nemotron-3.5-lightning-30b-a3b';
+  if (configured.length === 0) {
+    return Array.from({ length: count }, () => fallback);
+  }
+
+  const roles: ('planner' | 'analyst' | 'verifier')[] = ['planner', 'analyst', 'verifier'];
+  const usedProviders = new Set<ByokProviderId>();
+  const usedModels = new Set<string>();
+  const assigned: string[] = [];
+
+  for (let i = 0; i < count; i++) {
+    const role = roles[i] ?? 'analyst';
+    const order = ROLE_PROVIDER_PRIORITY[role];
+    const configuredRanked = order.filter((id) => configured.includes(id));
+
+    // Prefer an unused configured provider first so nodes leverage model diversity
+    const chosenProvider =
+      configuredRanked.find((id) => !usedProviders.has(id)) || configuredRanked[0];
+
+    usedProviders.add(chosenProvider);
+    const modelId = pickModelForRole(chosenProvider, role, usedModels) || fallback;
+    usedModels.add(modelId);
+    assigned.push(modelId);
+  }
+
+  return assigned;
 }
 
 export interface KeyVerificationResult {

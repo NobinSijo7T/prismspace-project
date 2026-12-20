@@ -21,7 +21,7 @@ export function useUserProfile() {
           updatedAt: now,
         };
         await db.user_profile.put(defaultProfile);
-      } else if (existing.avatar === '👤' || existing.avatar === 'modern:cyber') {
+      } else if (existing.avatar === '👤' || !existing.avatar) {
         await db.user_profile.update('current', {
           avatar: 'modern:zenith',
           updatedAt: new Date(),

@@ -8,70 +8,42 @@ import { useState, useEffect, useRef, useMemo } from 'react';
 import dynamic from 'next/dynamic';
 import Image from 'next/image';
 import { motion, AnimatePresence } from 'motion/react';
-import { ClockStyle } from './Clock';
+import {
+  Clock as ClockIcon,
+  Palette,
+  SlidersHorizontal,
+  User,
+  X,
+  Upload,
+  Check,
+  RotateCcw,
+  Plus,
+} from 'lucide-react';
+import { ClockStyle, clockStyleClasses } from './Clock';
 import { ClockPreview } from './ClockPreview';
 import { AvatarPicker } from './AvatarPicker';
 import { AppleSwitch } from '@/components/unlumen-ui/apple-switch';
 import ExposureSlider from '@/components/ui/smoothui/exposure-slider';
-import { db, UserProfile } from '@/lib/db';
-import ProfileCard from './ProfileCard';
-import { CosmicButton } from '@/components/ui/cosmic-button';
-import { getModernIconSvgDataUri } from '@/components/ui/ModernUserIcon';
-import { generateLanyardTexture } from '@/lib/generateLanyardTexture';
+import { db } from '@/lib/db';
+import {
+  generateLanyardTexture,
+  generateLanyardTextureAsync,
+  generateLanyardBackTexture,
+} from '@/lib/generateLanyardTexture';
 import { BYOK_PROVIDERS, getAllStoredApiKeys } from '@/lib/byok-storage';
 import { getTodoStats } from '@/lib/indexeddb/todo-db';
 
 const Lanyard = dynamic(() => import('@/components/Lanyard'), {
   ssr: false,
   loading: () => (
-    <div
-      style={{
-        width: '100%',
-        height: '100%',
-        minHeight: 580,
-        display: 'flex',
-        flexDirection: 'column',
-        alignItems: 'center',
-        justifyContent: 'center',
-        gap: 16,
-        background: 'linear-gradient(180deg, rgba(13, 21, 32, 0.6) 0%, rgba(5, 7, 10, 0.9) 100%)',
-        borderRadius: 20,
-      }}
-    >
-      <div
-        style={{
-          width: 220,
-          height: 330,
-          borderRadius: 16,
-          border: '1px solid rgba(0, 223, 129, 0.25)',
-          background: 'radial-gradient(circle at 50% 20%, rgba(0, 223, 129, 0.08) 0%, rgba(10, 16, 24, 0.7) 70%)',
-          display: 'flex',
-          flexDirection: 'column',
-          alignItems: 'center',
-          justifyContent: 'center',
-          gap: 14,
-          padding: 16,
-          boxShadow: '0 10px 30px rgba(0,0,0,0.5)',
-        }}
-      >
-        <div style={{ width: 48, height: 48, borderRadius: '50%', border: '2px solid #00df81', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 22 }}>
-          🔥
-        </div>
-        <div style={{ width: 100, height: 12, borderRadius: 6, background: 'rgba(255,255,255,0.1)' }} />
-        <div style={{ width: 140, height: 8, borderRadius: 4, background: 'rgba(255,255,255,0.06)' }} />
-        <div style={{ width: '85%', height: 36, borderRadius: 8, background: 'rgba(0,223,129,0.08)', marginTop: 8 }} />
-      </div>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-        <div style={{ width: 14, height: 14, borderRadius: '50%', border: '2px solid rgba(0,223,129,0.2)', borderTopColor: '#00df81', animation: 'spin 0.8s linear infinite' }} />
-        <span style={{ fontFamily: 'JetBrains Mono', fontSize: 11, color: '#64748b', letterSpacing: '0.05em' }}>
-          LOADING 3D BADGE...
-        </span>
-      </div>
+    <div className="flex h-full min-h-[480px] w-full flex-col items-center justify-center gap-3 rounded-xl bg-[#070a0f]">
+      <div className="h-5 w-5 animate-spin rounded-full border-2 border-white/15 border-t-[#00df81]" />
+      <span className="text-xs text-slate-400">Loading 3D badge…</span>
     </div>
   ),
 });
 
-type SettingsSection = 'clock' | 'themes' | 'stats' | 'quotes' | 'extras' | 'profile';
+type SettingsSection = 'general' | 'clock' | 'appearance' | 'profile';
 type BackgroundMediaType = 'image' | 'video';
 
 interface BackgroundChoice {
@@ -90,6 +62,15 @@ interface StoredBackgroundSetting {
 
 const BACKGROUND_SETTING_KEY = 'selected_background';
 const CUSTOM_WALLPAPER_KEY = 'custom-wallpaper';
+
+const PRESET_CLOCK_COLORS = [
+  '#ffffff',
+  '#00df81',
+  '#38bdf8',
+  '#fbbf24',
+  '#f43f5e',
+  '#cbd5e1',
+];
 
 const clockStyles: { name: string; value: ClockStyle }[] = [
   { name: 'Default', value: 'default' },
@@ -121,6 +102,18 @@ const backgrounds: BackgroundChoice[] = [
   { name: 'Wallpaper 5', path: '/images/Wallpapers/1 (3).jpg', mediaType: 'image' },
   { name: 'Wallpaper 6', path: '/images/Wallpapers/1 (3).png', mediaType: 'image' },
   { name: 'Wallpaper 7', path: '/images/Wallpapers/1 (4).png', mediaType: 'image' },
+];
+
+const navItems: {
+  id: SettingsSection;
+  label: string;
+  description: string;
+  icon: typeof SlidersHorizontal;
+}[] = [
+  { id: 'general', label: 'General', description: 'Dashboard greeting and local storage', icon: SlidersHorizontal },
+  { id: 'clock', label: 'Clock', description: 'Time format, color, and display typeface', icon: ClockIcon },
+  { id: 'appearance', label: 'Appearance', description: 'Wallpaper source and surface opacity', icon: Palette },
+  { id: 'profile', label: 'Profile', description: 'Workspace identity and 3D badge details', icon: User },
 ];
 
 function getMediaTypeFromMime(mimeType: string): BackgroundMediaType {
@@ -155,7 +148,7 @@ function getSelectionId(setting: StoredBackgroundSetting | null | undefined) {
 }
 
 export function SettingsModal({ onClose }: { onClose: () => void }) {
-  const [activeSection, setActiveSection] = useState<SettingsSection>('clock');
+  const [activeSection, setActiveSection] = useState<SettingsSection>('general');
   const [clockFormat, setClockFormat] = useState<'12' | '24'>('24');
   const [clockStyle, setClockStyle] = useState<ClockStyle>('default');
   const [clockColor, setClockColor] = useState('#ffffff');
@@ -165,9 +158,6 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
   const [customMediaType, setCustomMediaType] = useState<BackgroundMediaType>('image');
   const [dynamicGreetings, setDynamicGreetings] = useState(true);
   const [showGreetings, setShowGreetings] = useState(true);
-  const [dynamicIsland, setDynamicIsland] = useState(true);
-  const [dynamicIslandSeconds, setDynamicIslandSeconds] = useState(false);
-  const [dynamicIslandExpand, setDynamicIslandExpand] = useState(true);
   const [wallpaperOpacity, setWallpaperOpacity] = useState(100);
   const [devtoolsOpacity, setDevtoolsOpacity] = useState(100);
 
@@ -191,16 +181,24 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
   });
 
   // Profile card extra fields
-  const [cardHandle, setCardHandle] = useState(() => (typeof window !== 'undefined' ? localStorage.getItem('profile_card_handle') || '' : ''));
-  const [cardTitle, setCardTitle] = useState(() => (typeof window !== 'undefined' ? localStorage.getItem('profile_card_title') || 'PrismSpace User' : 'PrismSpace User'));
-  const [cardTagline, setCardTagline] = useState(() => (typeof window !== 'undefined' ? localStorage.getItem('profile_card_tagline') || 'You code it. Now orchestrate.' : 'You code it. Now orchestrate.'));
+  const [cardHandle, setCardHandle] = useState(() =>
+    typeof window !== 'undefined' ? localStorage.getItem('profile_card_handle') || '' : ''
+  );
+  const [cardTitle, setCardTitle] = useState(() =>
+    typeof window !== 'undefined' ? localStorage.getItem('profile_card_title') || 'PrismSpace User' : 'PrismSpace User'
+  );
+  const [cardTagline, setCardTagline] = useState(() =>
+    typeof window !== 'undefined' ? localStorage.getItem('profile_card_tagline') || 'You code it. Now orchestrate.' : 'You code it. Now orchestrate.'
+  );
   const [cardAvatarUrl, setCardAvatarUrl] = useState('');
   const [cardTags, setCardTags] = useState<string[]>(() => {
     if (typeof window !== 'undefined') {
       try {
         const stored = localStorage.getItem('profile_card_tags');
         if (stored) return JSON.parse(stored);
-      } catch (e) {}
+      } catch {
+        // ignore
+      }
     }
     return ['AI/ML', 'Cybersecurity', 'Full-stack'];
   });
@@ -227,17 +225,47 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
     }
   };
 
-  const lanyardFrontImage = useMemo(() => {
+  const resolvedCardAvatar = cardAvatarUrl || avatar || 'modern:zenith';
+  const resolvedCardHandle = cardHandle || username.toLowerCase().replace(/\s+/g, '');
+
+  const lanyardFrontSync = useMemo(() => {
     if (activeSection !== 'profile' || typeof window === 'undefined') return '';
     return generateLanyardTexture({
       name: username,
       title: cardTitle,
       tagline: cardTagline,
       tags: cardTags,
-      handle: cardHandle || username.toLowerCase().replace(/\s+/g, ''),
-      avatar: cardAvatarUrl || (avatar.startsWith('modern:') || !avatar ? '🔥' : avatar),
+      handle: resolvedCardHandle,
+      avatar: resolvedCardAvatar,
     });
-  }, [activeSection, username, cardTitle, cardTagline, cardTags, cardHandle, cardAvatarUrl, avatar]);
+  }, [activeSection, username, cardTitle, cardTagline, cardTags, resolvedCardHandle, resolvedCardAvatar]);
+
+  const [lanyardFrontAsync, setLanyardFrontAsync] = useState('');
+
+  useEffect(() => {
+    if (activeSection !== 'profile' || typeof window === 'undefined') return;
+    let cancelled = false;
+    generateLanyardTextureAsync({
+      name: username,
+      title: cardTitle,
+      tagline: cardTagline,
+      tags: cardTags,
+      handle: resolvedCardHandle,
+      avatar: resolvedCardAvatar,
+    }).then((dataUrl) => {
+      if (!cancelled && dataUrl) setLanyardFrontAsync(dataUrl);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeSection, username, cardTitle, cardTagline, cardTags, resolvedCardHandle, resolvedCardAvatar]);
+
+  const lanyardFrontImage = lanyardFrontAsync || lanyardFrontSync;
+
+  const lanyardBackImage = useMemo(() => {
+    if (activeSection !== 'profile' || typeof window === 'undefined') return '';
+    return generateLanyardBackTexture(resolvedCardHandle);
+  }, [activeSection, resolvedCardHandle]);
 
   const contentRef = useRef<HTMLDivElement>(null);
 
@@ -264,7 +292,6 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
   }, [customPreviewUrl]);
 
   useEffect(() => {
-    // Load saved settings
     const savedFormat = (localStorage.getItem('clockFormat') || '24') as '12' | '24';
     const savedStyle = (localStorage.getItem('clockStyle') || 'default') as ClockStyle;
     const savedColor = localStorage.getItem('clockColor') || '#ffffff';
@@ -278,9 +305,7 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
     setColorHistory(savedHistory);
     setDynamicGreetings(savedDynamicGreetings);
     setShowGreetings(savedShowGreetings);
-    setDynamicIsland(localStorage.getItem('dynamicIsland') !== 'false');
-    setDynamicIslandSeconds(localStorage.getItem('dynamicIslandSeconds') === 'true');
-    setDynamicIslandExpand(localStorage.getItem('dynamicIslandExpand') !== 'false');
+
     const savedOpacity = localStorage.getItem('wallpaper_opacity');
     if (savedOpacity !== null) {
       setWallpaperOpacity(Math.max(0, Math.min(100, Number(savedOpacity))));
@@ -290,7 +315,6 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
       setDevtoolsOpacity(Math.max(10, Math.min(100, Number(savedDevtoolsOpacity))));
     }
 
-    // Load user profile
     const loadProfile = async () => {
       try {
         const profile = await db.user_profile.get('current');
@@ -302,7 +326,6 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
             updated: profile.updatedAt ? new Date(profile.updatedAt).toLocaleDateString() : '—',
           });
         } else {
-          // Create default profile
           const now = new Date();
           await db.user_profile.put({
             key: 'current',
@@ -345,9 +368,9 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
         // ignore stats errors
       }
     };
-    loadStats();
 
     loadProfile();
+    loadStats();
 
     let isMounted = true;
     let previewUrl: string | null = null;
@@ -411,8 +434,7 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
     setClockColor(color);
     localStorage.setItem('clockColor', color);
 
-    // Add to history
-    const newHistory = [color, ...colorHistory.filter(c => c !== color)].slice(0, 10);
+    const newHistory = [color, ...colorHistory.filter((c) => c !== color)].slice(0, 8);
     setColorHistory(newHistory);
     localStorage.setItem('colorHistory', JSON.stringify(newHistory));
 
@@ -440,11 +462,11 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
     const background = backgrounds.find((item) => item.path === bgPath);
     const setting: StoredBackgroundSetting = background
       ? {
-        source: 'static',
-        mediaType: background.mediaType,
-        path: background.path,
-        name: background.name,
-      }
+          source: 'static',
+          mediaType: background.mediaType,
+          path: background.path,
+          name: background.name,
+        }
       : toSelectedBackground(bgPath);
 
     setSelectedBg(getSelectionId(setting));
@@ -478,58 +500,48 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
 
   const handleFileUpload = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
-    if (file) {
-      setUploadError(null);
-      if (!file.type.startsWith('image/') && !file.type.startsWith('video/')) {
-        setUploadError('Please upload an image, GIF, or video file.');
-        return;
-      }
+    if (!file) return;
 
-      if (file.size > 50 * 1024 * 1024) {
-        setUploadError('File is too large. Please upload a file smaller than 50MB.');
-        return;
-      }
+    setUploadError(null);
+    if (!file.type.startsWith('image/') && !file.type.startsWith('video/')) {
+      setUploadError('Please upload an image, GIF, or video file.');
+      return;
+    }
 
-      try {
-        await db.files.put({
-          key: CUSTOM_WALLPAPER_KEY,
-          blob: file,
-          mimeType: file.type
-        });
-        await db.settings.put({
-          key: BACKGROUND_SETTING_KEY,
-          value: JSON.stringify({
-            source: 'custom',
-            mediaType: getMediaTypeFromMime(file.type),
-            fileKey: CUSTOM_WALLPAPER_KEY,
-            name: file.name,
-          } satisfies StoredBackgroundSetting),
-        });
+    if (file.size > 50 * 1024 * 1024) {
+      setUploadError('File is too large. Please upload a file smaller than 50MB.');
+      return;
+    }
 
-        localStorage.setItem('selectedBackground', 'custom');
-        if (customPreviewUrl) URL.revokeObjectURL(customPreviewUrl);
-        setCustomPreviewUrl(URL.createObjectURL(file));
-        setCustomMediaType(getMediaTypeFromMime(file.type));
-        setSelectedBg('custom');
-        window.dispatchEvent(new CustomEvent('prism:background-change'));
-        window.dispatchEvent(new CustomEvent('prism:island-event', {
-          detail: { title: 'Wallpaper updated', subtitle: file.name, duration: 2500 },
-        }));
-      } catch (err) {
-        console.error('Failed to save custom wallpaper:', err);
-        setUploadError('Failed to save custom wallpaper.');
-      }
+    try {
+      await db.files.put({
+        key: CUSTOM_WALLPAPER_KEY,
+        blob: file,
+        mimeType: file.type,
+      });
+      await db.settings.put({
+        key: BACKGROUND_SETTING_KEY,
+        value: JSON.stringify({
+          source: 'custom',
+          mediaType: getMediaTypeFromMime(file.type),
+          fileKey: CUSTOM_WALLPAPER_KEY,
+          name: file.name,
+        } satisfies StoredBackgroundSetting),
+      });
+
+      localStorage.setItem('selectedBackground', 'custom');
+      if (customPreviewUrl) URL.revokeObjectURL(customPreviewUrl);
+      setCustomPreviewUrl(URL.createObjectURL(file));
+      setCustomMediaType(getMediaTypeFromMime(file.type));
+      setSelectedBg('custom');
+      window.dispatchEvent(new CustomEvent('prism:background-change'));
+    } catch (err) {
+      console.error('Failed to save custom wallpaper:', err);
+      setUploadError('Failed to save custom wallpaper.');
     }
   };
 
-  const navItems: { id: SettingsSection; icon: string; label: string }[] = [
-    { id: 'clock', icon: '🕐', label: 'Clock' },
-    { id: 'themes', icon: '🎨', label: 'Themes' },
-    { id: 'stats', icon: '📊', label: 'Stats' },
-    { id: 'quotes', icon: '💬', label: 'Quotes' },
-    { id: 'extras', icon: '⚡', label: 'Extras' },
-    { id: 'profile', icon: '👤', label: 'Profile' },
-  ];
+  const activeNav = navItems.find((n) => n.id === activeSection) || navItems[0];
 
   return (
     <motion.div
@@ -537,900 +549,60 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
       initial={{ opacity: 0 }}
       animate={{ opacity: 1 }}
       exit={{ opacity: 0 }}
-      transition={{ duration: 0.2 }}
-      className="fixed inset-0 z-[1000] flex items-center justify-center p-2 sm:p-4"
-      style={{ background: 'rgba(0,0,0,0.75)', backdropFilter: 'blur(16px)' }}
+      transition={{ duration: 0.18 }}
+      className="fixed inset-0 z-[1000] flex items-center justify-center bg-black/75 p-2 backdrop-blur-md sm:p-4"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <style>{`
-        /* ── PrismSpace Settings Modal Design System ── */
-        .sm-root {
-          display: flex;
-          width: 100%;
-          max-width: 1100px;
-          height: min(90vh, 820px);
-          max-height: 92vh;
-          border-radius: 20px;
-          overflow: hidden;
-          background: #090c12;
-          background-image:
-            linear-gradient(rgba(255,255,255,0.02) 1px, transparent 1px),
-            linear-gradient(90deg, rgba(255,255,255,0.02) 1px, transparent 1px);
-          background-size: 24px 24px;
-          border: 1px solid rgba(255,255,255,0.08);
-          box-shadow: 0 30px 80px rgba(0,0,0,0.7), 0 0 0 1px rgba(0,223,129,0.08);
-          font-family: 'Space Grotesk', sans-serif;
-          color: #f1f5f9;
-        }
-
-        /* Sidebar */
-        .sm-sidebar {
-          width: 220px;
-          flex-shrink: 0;
-          background: rgba(0,0,0,0.5);
-          border-right: 1px solid rgba(255,255,255,0.06);
-          display: flex;
-          flex-direction: column;
-          padding: 24px 14px;
-          overflow-y: auto;
-        }
-
-        .sm-nav-list {
-          display: flex;
-          flex-direction: column;
-          gap: 2px;
-        }
-
-        .sm-logo-wrap {
-          padding: 0 6px;
-          margin-bottom: 24px;
-          display: flex;
-          align-items: center;
-          justify-content: space-between;
-          gap: 8px;
-        }
-
-        .sm-logo-version {
-          font-family: 'JetBrains Mono', monospace;
-          font-size: 9px;
-          font-weight: 700;
-          letter-spacing: 0.04em;
-          color: #00df81;
-          background: rgba(0, 223, 129, 0.08);
-          border: 1px solid rgba(0, 223, 129, 0.22);
-          padding: 2px 6px;
-          border-radius: 4px;
-          line-height: 1.2;
-          flex-shrink: 0;
-        }
-
-        .sm-nav-section-label {
-          font-family: 'JetBrains Mono', monospace;
-          font-size: 9px;
-          font-weight: 700;
-          letter-spacing: 0.10em;
-          text-transform: uppercase;
-          color: #94a3b8;
-          padding: 0 10px;
-          margin-bottom: 6px;
-          margin-top: 4px;
-        }
-
-        .sm-nav-btn {
-          position: relative;
-          width: 100%;
-          display: flex;
-          align-items: center;
-          gap: 10px;
-          padding: 9px 10px;
-          border-radius: 8px;
-          border: 1px solid transparent;
-          background: transparent;
-          cursor: pointer;
-          text-align: left;
-          font-family: 'Space Grotesk', sans-serif;
-          margin-bottom: 2px;
-        }
-
-        .sm-nav-btn:focus-visible {
-          outline: 2px solid #00df81;
-          outline-offset: 2px;
-        }
-
-        .sm-nav-btn:hover:not(.active) {
-          background: rgba(255,255,255,0.04);
-          border-color: rgba(255,255,255,0.06);
-        }
-
-        .sm-nav-pill {
-          position: absolute;
-          inset: 0;
-          border-radius: 8px;
-          background: rgba(0,223,129,0.08);
-          border: 1px solid rgba(0,223,129,0.25);
-          pointer-events: none;
-          z-index: 0;
-          box-shadow: 0 0 16px rgba(0, 223, 129, 0.08);
-        }
-
-        .sm-nav-icon {
-          position: relative;
-          z-index: 1;
-          display: flex;
-          align-items: center;
-          justify-content: center;
-          width: 26px;
-          height: 26px;
-          border-radius: 6px;
-          background: rgba(255,255,255,0.04);
-          border: 1px solid rgba(255,255,255,0.06);
-          flex-shrink: 0;
-          color: #94a3b8;
-          transition: color 0.2s ease, background-color 0.2s ease, border-color 0.2s ease;
-        }
-
-        .sm-nav-btn.active .sm-nav-icon {
-          background: rgba(0,223,129,0.12);
-          border-color: rgba(0,223,129,0.3);
-          color: #00df81;
-        }
-
-        .sm-nav-label {
-          position: relative;
-          z-index: 1;
-          font-size: 13px;
-          font-weight: 600;
-          color: #94a3b8;
-          transition: color 0.2s ease;
-          white-space: nowrap;
-        }
-
-        .sm-nav-btn.active .sm-nav-label {
-          color: #f1f5f9;
-        }
-
-        .sm-nav-btn:hover:not(.active) .sm-nav-label {
-          color: #cbd5e1;
-        }
-
-        .sm-nav-indicator {
-          position: relative;
-          z-index: 1;
-          width: 4px;
-          height: 4px;
-          border-radius: 50%;
-          background: #00df81;
-          margin-left: auto;
-          box-shadow: 0 0 6px #00df81;
-          flex-shrink: 0;
-        }
-
-        /* Content Area */
-        .sm-content {
-          flex: 1;
-          overflow-y: auto;
-          padding: 32px 36px;
-          position: relative;
-          min-width: 0;
-        }
-
-        .sm-content::-webkit-scrollbar { width: 5px; }
-        .sm-content::-webkit-scrollbar-track { background: transparent; }
-        .sm-content::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.07); border-radius: 3px; }
-        .sm-content::-webkit-scrollbar-thumb:hover { background: rgba(0,223,129,0.3); }
-
-        /* Section Headers */
-        .sm-section-kicker {
-          display: inline-flex;
-          align-items: center;
-          gap: 6px;
-          font-family: 'JetBrains Mono', monospace;
-          font-size: 10px;
-          font-weight: 800;
-          letter-spacing: 0.10em;
-          text-transform: uppercase;
-          color: #00df81;
-          background: #000;
-          padding: 3px 10px 4px;
-          border-radius: 4px;
-          margin-bottom: 12px;
-        }
-
-        .sm-section-title {
-          font-family: 'Space Grotesk', sans-serif;
-          font-size: 24px;
-          font-weight: 800;
-          letter-spacing: -0.03em;
-          color: #ffffff;
-          line-height: 1.1;
-          margin-bottom: 6px;
-        }
-
-        .sm-section-desc {
-          font-size: 13px;
-          font-weight: 400;
-          color: #94a3b8;
-          margin-bottom: 24px;
-          line-height: 1.5;
-        }
-
-        /* Cards / Panels */
-        .sm-panel {
-          background: rgba(255,255,255,0.025);
-          border: 1px solid rgba(255,255,255,0.07);
-          border-radius: 12px;
-          padding: 20px;
-          transition: border-color 0.15s;
-        }
-
-        .sm-panel-title {
-          font-family: 'JetBrains Mono', monospace;
-          font-size: 10px;
-          font-weight: 700;
-          letter-spacing: 0.08em;
-          text-transform: uppercase;
-          color: #94a3b8;
-          margin-bottom: 16px;
-        }
-
-        /* Toggle Rows */
-        .sm-toggle-row {
-          display: flex;
-          align-items: center;
-          justify-content: space-between;
-          padding: 14px 16px;
-          border-radius: 10px;
-          background: rgba(255,255,255,0.02);
-          border: 1px solid rgba(255,255,255,0.05);
-          transition: all 0.15s ease;
-        }
-
-        .sm-toggle-row:hover {
-          background: rgba(255,255,255,0.04);
-          border-color: rgba(255,255,255,0.09);
-        }
-
-        .sm-toggle-label {
-          font-size: 13px;
-          font-weight: 600;
-          color: #f1f5f9;
-          margin-bottom: 2px;
-        }
-
-        .sm-toggle-desc {
-          font-size: 11.5px;
-          color: #94a3b8;
-          line-height: 1.4;
-        }
-
-        /* Format / Selector Cards */
-        .sm-format-card {
-          flex: 1;
-          padding: 20px;
-          border-radius: 12px;
-          border: 2px solid rgba(255,255,255,0.08);
-          background: rgba(255,255,255,0.02);
-          cursor: pointer;
-          transition: all 0.2s ease;
-          text-align: left;
-        }
-
-        .sm-format-card:hover {
-          border-color: rgba(0,223,129,0.3);
-          background: rgba(0,223,129,0.04);
-        }
-
-        .sm-format-card.selected {
-          border-color: #00df81;
-          background: rgba(0,223,129,0.08);
-          box-shadow: 0 0 24px rgba(0,223,129,0.15);
-        }
-
-        .sm-format-time {
-          font-family: 'Space Grotesk', sans-serif;
-          font-size: 36px;
-          font-weight: 800;
-          letter-spacing: -0.04em;
-          color: #ffffff;
-          margin-bottom: 6px;
-          line-height: 1;
-        }
-
-        .sm-format-card.selected .sm-format-time {
-          color: #00df81;
-        }
-
-        .sm-format-label {
-          font-family: 'JetBrains Mono', monospace;
-          font-size: 10px;
-          font-weight: 700;
-          letter-spacing: 0.08em;
-          text-transform: uppercase;
-          color: #94a3b8;
-        }
-
-        .sm-format-card.selected .sm-format-label {
-          color: #00df81;
-        }
-
-        .sm-format-check {
-          float: right;
-          width: 20px;
-          height: 20px;
-          border-radius: 50%;
-          background: #00df81;
-          display: flex;
-          align-items: center;
-          justify-content: center;
-          margin-top: -4px;
-        }
-
-        /* Color input */
-        .sm-color-input-wrap {
-          display: flex;
-          align-items: center;
-          gap: 10px;
-          padding: 10px 14px;
-          background: rgba(0,0,0,0.3);
-          border: 1px solid rgba(255,255,255,0.08);
-          border-radius: 10px;
-        }
-
-        .sm-color-swatch {
-          width: 36px;
-          height: 36px;
-          border-radius: 8px;
-          border: none;
-          cursor: pointer;
-          padding: 0;
-          background: transparent;
-          flex-shrink: 0;
-        }
-
-        .sm-color-text-input {
-          flex: 1;
-          background: transparent;
-          border: none;
-          outline: none;
-          font-family: 'JetBrains Mono', monospace;
-          font-size: 13px;
-          font-weight: 600;
-          color: #f1f5f9;
-          letter-spacing: 0.04em;
-        }
-
-        .sm-color-reset-btn {
-          font-family: 'JetBrains Mono', monospace;
-          font-size: 10px;
-          font-weight: 700;
-          letter-spacing: 0.06em;
-          text-transform: uppercase;
-          color: #64748b;
-          background: rgba(255,255,255,0.04);
-          border: 1px solid rgba(255,255,255,0.08);
-          border-radius: 6px;
-          padding: 5px 10px;
-          cursor: pointer;
-          transition: all 0.15s;
-        }
-
-        .sm-color-reset-btn:hover {
-          color: #f1f5f9;
-          border-color: rgba(255,255,255,0.15);
-          background: rgba(255,255,255,0.07);
-        }
-
-        .sm-history-swatch {
-          width: 32px;
-          height: 32px;
-          border-radius: 8px;
-          border: 2px solid rgba(255,255,255,0.1);
-          cursor: pointer;
-          transition: all 0.15s;
-          flex-shrink: 0;
-        }
-
-        .sm-history-swatch:hover {
-          border-color: rgba(0,223,129,0.5);
-          transform: scale(1.1);
-          box-shadow: 0 0 12px rgba(0,223,129,0.25);
-        }
-
-        /* Clock style grid */
-        .sm-clock-grid {
-          display: grid;
-          grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
-          gap: 12px;
-        }
-
-        .sm-clock-card {
-          position: relative;
-          overflow: hidden;
-          border-radius: 14px;
-          aspect-ratio: 16/11;
-          cursor: pointer;
-          border: 2px solid rgba(255,255,255,0.07);
-          background: rgba(255,255,255,0.02);
-          transition: all 0.2s ease;
-        }
-
-        .sm-clock-card:hover {
-          border-color: rgba(255,255,255,0.2);
-          box-shadow: 0 8px 24px rgba(0,0,0,0.3);
-        }
-
-        .sm-clock-card.selected {
-          border-color: #00df81;
-          box-shadow: 0 0 32px rgba(0,223,129,0.2);
-        }
-
-        .sm-clock-card-label {
-          position: absolute;
-          bottom: 0;
-          left: 0;
-          right: 0;
-          padding: 10px 12px;
-          backdrop-filter: blur(12px);
-          background: linear-gradient(to top, rgba(0,0,0,0.7), transparent);
-          font-family: 'JetBrains Mono', monospace;
-          font-size: 10px;
-          font-weight: 700;
-          letter-spacing: 0.05em;
-          color: #94a3b8;
-        }
-
-        .sm-clock-card.selected .sm-clock-card-label {
-          color: #00df81;
-          background: linear-gradient(to top, rgba(0,223,129,0.15), transparent);
-        }
-
-        .sm-clock-card-check {
-          position: absolute;
-          top: 8px;
-          right: 8px;
-          width: 20px;
-          height: 20px;
-          border-radius: 50%;
-          background: #00df81;
-          display: flex;
-          align-items: center;
-          justify-content: center;
-          box-shadow: 0 0 10px rgba(0,223,129,0.5);
-        }
-
-        /* Background grid */
-        .sm-bg-grid {
-          display: grid;
-          grid-template-columns: repeat(auto-fill, minmax(135px, 1fr));
-          gap: 10px;
-        }
-
-        .sm-bg-thumb {
-          aspect-ratio: 16/9;
-          border-radius: 10px;
-          overflow: hidden;
-          border: 2px solid rgba(255,255,255,0.08);
-          cursor: pointer;
-          transition: all 0.18s ease;
-          position: relative;
-        }
-
-        .sm-bg-thumb:hover {
-          border-color: rgba(255,255,255,0.25);
-          transform: scale(1.02);
-        }
-
-        .sm-bg-thumb.selected {
-          border-color: #00df81;
-          box-shadow: 0 0 16px rgba(0,223,129,0.35);
-        }
-
-        .sm-bg-custom-label {
-          position: absolute;
-          top: 6px;
-          left: 6px;
-          font-family: 'JetBrains Mono', monospace;
-          font-size: 8.5px;
-          font-weight: 700;
-          text-transform: uppercase;
-          letter-spacing: 0.06em;
-          color: #00df81;
-          background: rgba(0,0,0,0.7);
-          border: 1px solid rgba(0,223,129,0.3);
-          padding: 2px 6px;
-          border-radius: 3px;
-        }
-
-        /* Upload button */
-        .sm-upload-btn {
-          display: inline-flex;
-          align-items: center;
-          gap: 8px;
-          font-family: 'Space Grotesk', sans-serif;
-          font-size: 12px;
-          font-weight: 600;
-          color: #94a3b8;
-          background: rgba(255,255,255,0.04);
-          border: 1px solid rgba(255,255,255,0.09);
-          border-radius: 8px;
-          padding: 8px 14px;
-          cursor: pointer;
-          transition: all 0.15s;
-          margin-bottom: 14px;
-        }
-
-        .sm-upload-btn:hover {
-          background: rgba(0,223,129,0.08);
-          border-color: rgba(0,223,129,0.3);
-          color: #00df81;
-        }
-
-        /* Slider card */
-        .sm-slider-card {
-          background: rgba(0,0,0,0.35);
-          border: 1px solid rgba(255,255,255,0.07);
-          border-radius: 12px;
-          padding: 18px 20px;
-          margin-top: 16px;
-        }
-
-        .sm-slider-header {
-          display: flex;
-          align-items: center;
-          justify-content: space-between;
-          margin-bottom: 14px;
-        }
-
-        .sm-slider-title {
-          font-size: 13px;
-          font-weight: 600;
-          color: #f1f5f9;
-          margin-bottom: 2px;
-        }
-
-        .sm-slider-subtitle {
-          font-size: 11px;
-          color: #64748b;
-        }
-
-        .sm-slider-value {
-          font-family: 'JetBrains Mono', monospace;
-          font-size: 12px;
-          font-weight: 700;
-          color: #00df81;
-          background: rgba(0,223,129,0.1);
-          border: 1px solid rgba(0,223,129,0.25);
-          padding: 3px 10px;
-          border-radius: 6px;
-          letter-spacing: 0.04em;
-        }
-
-        /* Close button */
-        .sm-close-btn {
-          position: absolute;
-          top: 20px;
-          right: 20px;
-          z-index: 20;
-          width: 36px;
-          height: 36px;
-          border-radius: 9px;
-          background: rgba(255,255,255,0.04);
-          border: 1px solid rgba(255,255,255,0.1);
-          color: #94a3b8;
-          display: flex;
-          align-items: center;
-          justify-content: center;
-          cursor: pointer;
-          transition: background-color 0.15s, border-color 0.15s, color 0.15s, transform 0.1s;
-        }
-
-        .sm-close-btn:active {
-          transform: scale(0.95);
-        }
-
-        .sm-close-btn:hover {
-          background: rgba(244,63,94,0.12);
-          border-color: rgba(244,63,94,0.3);
-          color: #f43f5e;
-        }
-
-        .sm-profile-grid {
-          display: grid;
-          grid-template-columns: 1fr 400px;
-          gap: 24px;
-          align-items: start;
-        }
-
-        .sm-section-body {
-          padding-right: 48px;
-        }
-
-        @media (max-width: 960px) {
-          .sm-profile-grid {
-            grid-template-columns: 1fr;
-          }
-        }
-
-        @media (max-width: 768px) {
-          .sm-root {
-            flex-direction: column;
-            height: 92vh;
-          }
-          .sm-sidebar {
-            width: 100%;
-            border-right: none;
-            border-bottom: 1px solid rgba(255,255,255,0.08);
-            padding: 12px 14px;
-            overflow-y: visible;
-          }
-          .sm-logo-wrap {
-            margin-bottom: 10px;
-          }
-          .sm-nav-section-label {
-            display: none;
-          }
-          .sm-nav-list {
-            flex-direction: row;
-            overflow-x: auto;
-            gap: 6px;
-            padding-bottom: 2px;
-            scrollbar-width: none;
-          }
-          .sm-nav-btn {
-            width: auto;
-            flex-shrink: 0;
-            padding: 7px 10px;
-            margin-bottom: 0;
-          }
-          .sm-nav-indicator {
-            display: none;
-          }
-          .sm-content {
-            padding: 20px 18px;
-          }
-          .sm-section-body {
-            padding-right: 0;
-          }
-          .sm-close-btn {
-            top: 14px;
-            right: 14px;
-          }
-        }
-
-        /* Profile section inputs */
-        .sm-input {
-          width: 100%;
-          background: rgba(0,0,0,0.4);
-          border: 1px solid rgba(255,255,255,0.1);
-          border-radius: 8px;
-          padding: 9px 12px;
-          font-family: 'Space Grotesk', sans-serif;
-          font-size: 13px;
-          color: #f1f5f9;
-          outline: none;
-          transition: border-color 0.15s;
-        }
-
-        .sm-input:focus {
-          border-color: rgba(0,223,129,0.4);
-          box-shadow: 0 0 0 3px rgba(0,223,129,0.08);
-        }
-
-        .sm-input-label {
-          font-family: 'JetBrains Mono', monospace;
-          font-size: 9.5px;
-          font-weight: 700;
-          letter-spacing: 0.08em;
-          text-transform: uppercase;
-          color: #94a3b8;
-          margin-bottom: 6px;
-          display: block;
-        }
-
-        .sm-save-btn {
-          padding: 8px 16px;
-          background: #00df81;
-          color: #000;
-          font-family: 'Space Grotesk', sans-serif;
-          font-size: 12px;
-          font-weight: 700;
-          border: none;
-          border-radius: 7px;
-          cursor: pointer;
-          transition: all 0.15s;
-          white-space: nowrap;
-        }
-
-        .sm-save-btn:hover {
-          background: #00f590;
-          box-shadow: 0 0 16px rgba(0,223,129,0.4);
-        }
-
-        .sm-cancel-btn {
-          padding: 8px 16px;
-          background: rgba(255,255,255,0.05);
-          color: #94a3b8;
-          font-family: 'Space Grotesk', sans-serif;
-          font-size: 12px;
-          font-weight: 600;
-          border: 1px solid rgba(255,255,255,0.09);
-          border-radius: 7px;
-          cursor: pointer;
-          transition: all 0.15s;
-        }
-
-        .sm-cancel-btn:hover {
-          background: rgba(255,255,255,0.09);
-          color: #f1f5f9;
-        }
-
-        .sm-edit-btn {
-          padding: 8px 14px;
-          background: rgba(0,223,129,0.08);
-          color: #00df81;
-          font-family: 'JetBrains Mono', monospace;
-          font-size: 10px;
-          font-weight: 700;
-          letter-spacing: 0.06em;
-          text-transform: uppercase;
-          border: 1px solid rgba(0,223,129,0.25);
-          border-radius: 7px;
-          cursor: pointer;
-          transition: all 0.15s;
-          white-space: nowrap;
-        }
-
-        .sm-edit-btn:hover {
-          background: rgba(0,223,129,0.14);
-          box-shadow: 0 0 12px rgba(0,223,129,0.2);
-        }
-
-        .sm-handle-prefix {
-          display: flex;
-          align-items: center;
-        }
-
-        .sm-handle-at {
-          padding: 9px 12px;
-          background: rgba(0,0,0,0.4);
-          border: 1px solid rgba(255,255,255,0.1);
-          border-right: none;
-          border-radius: 8px 0 0 8px;
-          font-family: 'JetBrains Mono', monospace;
-          font-size: 13px;
-          color: #475569;
-        }
-
-        .sm-handle-input {
-          flex: 1;
-          background: rgba(0,0,0,0.4);
-          border: 1px solid rgba(255,255,255,0.1);
-          border-radius: 0 8px 8px 0;
-          padding: 9px 12px;
-          font-family: 'Space Grotesk', sans-serif;
-          font-size: 13px;
-          color: #f1f5f9;
-          outline: none;
-          transition: border-color 0.15s;
-        }
-
-        .sm-handle-input:focus {
-          border-color: rgba(0,223,129,0.4);
-        }
-
-        .sm-meta-row {
-          display: flex;
-          justify-content: space-between;
-          align-items: center;
-          padding: 8px 0;
-          border-bottom: 1px solid rgba(255,255,255,0.04);
-        }
-
-        .sm-meta-row:last-child {
-          border-bottom: none;
-        }
-
-        .sm-meta-key {
-          font-family: 'JetBrains Mono', monospace;
-          font-size: 10.5px;
-          color: #94a3b8;
-        }
-
-        .sm-meta-val {
-          font-family: 'JetBrains Mono', monospace;
-          font-size: 10.5px;
-          color: #cbd5e1;
-        }
-
-        .sm-preview-label {
-          font-family: 'JetBrains Mono', monospace;
-          font-size: 9px;
-          font-weight: 700;
-          letter-spacing: 0.12em;
-          text-transform: uppercase;
-          color: #94a3b8;
-          margin-bottom: 14px;
-          display: flex;
-          align-items: center;
-          gap: 6px;
-        }
-
-        @media (prefers-reduced-motion: reduce) {
-          .sm-preview-dot {
-            animation: none;
-          }
-        }
-
-        .sm-preview-dot {
-          width: 5px;
-          height: 5px;
-          border-radius: 50%;
-          background: #00df81;
-          box-shadow: 0 0 6px #00df81;
-          animation: sm-pulse 2s infinite;
-        }
-
-        @keyframes sm-pulse {
-          0%, 100% { opacity: 1; transform: scale(1); }
-          50% { opacity: 0.5; transform: scale(1.3); }
-        }
-
-        .sm-upload-icon-btn {
-          display: inline-flex;
-          align-items: center;
-          gap: 6px;
-          font-family: 'JetBrains Mono', monospace;
-          font-size: 10px;
-          font-weight: 700;
-          letter-spacing: 0.06em;
-          text-transform: uppercase;
-          color: #00df81;
-          background: rgba(0,223,129,0.08);
-          border: 1px solid rgba(0,223,129,0.2);
-          border-radius: 7px;
-          padding: 6px 12px;
-          cursor: pointer;
-          transition: all 0.15s;
-        }
-
-        .sm-upload-icon-btn:hover {
-          background: rgba(0,223,129,0.14);
-          box-shadow: 0 0 12px rgba(0,223,129,0.2);
-        }
-      `}</style>
-
       <motion.div
         role="dialog"
         aria-modal="true"
         aria-label="Settings"
         data-motion-sensitive="true"
-        className="sm-root"
-        style={{ willChange: 'transform, opacity', backfaceVisibility: 'hidden' }}
-        initial={{ opacity: 0, scale: 0.92, y: 18 }}
+        initial={{ opacity: 0, scale: 0.94, y: 16 }}
         animate={{ opacity: 1, scale: 1, y: 0 }}
-        exit={{ opacity: 0, scale: 0.94, y: 14, transition: { duration: 0.16, ease: [0.32, 0, 0.67, 0] } }}
-        transition={{ type: 'spring', stiffness: 340, damping: 24, mass: 0.8 }}
+        exit={{
+          opacity: 0,
+          scale: 0.96,
+          y: 10,
+          transition: { duration: 0.15, ease: [0.32, 0, 0.67, 0] },
+        }}
+        transition={{ type: 'spring', stiffness: 360, damping: 26, mass: 0.8 }}
+        style={{ willChange: 'transform, opacity', backfaceVisibility: 'hidden' }}
         onClick={(e) => e.stopPropagation()}
+        className="flex h-[min(88vh,720px)] w-full max-w-[960px] flex-col overflow-hidden rounded-2xl border border-white/[0.08] bg-[#0b0f17] text-slate-100 shadow-[0_32px_90px_rgba(0,0,0,0.75)] md:flex-row"
       >
-        {/* Sidebar */}
-        <div className="sm-sidebar">
-          <div className="sm-logo-wrap">
-            <Image
-              src="/Logo/new_logo_wide.png"
-              alt="PrismSpace"
-              width={130}
-              height={31}
-              priority
-              className="h-[25px] w-auto object-contain drop-shadow-[0_2px_8px_rgba(0,0,0,0.5)]"
-            />
-            <span className="sm-logo-version">v2.0</span>
+        {/* ── Sidebar Navigation ── */}
+        <aside className="flex w-full flex-shrink-0 flex-col border-b border-white/[0.07] bg-[#070a0f] px-3 py-3 md:w-[216px] md:border-b-0 md:border-r md:px-3.5 md:py-5">
+          <div className="mb-2.5 flex items-center justify-between px-2 md:mb-6">
+            <div className="flex items-center gap-2.5">
+              <Image
+                src="/Logo/new_logo_wide.png"
+                alt="PrismSpace"
+                width={116}
+                height={28}
+                priority
+                className="h-[22px] w-auto object-contain"
+              />
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close settings"
+              className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 transition-colors hover:bg-white/[0.06] hover:text-white md:hidden"
+            >
+              <X className="h-4 w-4" />
+            </button>
           </div>
 
-          <div className="sm-nav-section-label">System Config</div>
-          <nav className="sm-nav-list" aria-label="Settings sections">
-            {navItems.map(item => {
+          <nav
+            aria-label="Settings sections"
+            className="flex flex-row gap-1 overflow-x-auto pb-0.5 md:flex-col md:overflow-visible"
+            style={{ scrollbarWidth: 'none' }}
+          >
+            {navItems.map((item) => {
+              const Icon = item.icon;
               const isActive = activeSection === item.id;
               return (
                 <button
@@ -1438,650 +610,869 @@ export function SettingsModal({ onClose }: { onClose: () => void }) {
                   type="button"
                   onClick={() => setActiveSection(item.id)}
                   aria-current={isActive ? 'page' : undefined}
-                  className={`sm-nav-btn${isActive ? ' active' : ''}`}
+                  className={`relative flex shrink-0 items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[13px] font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00df81] ${
+                    isActive
+                      ? 'text-white'
+                      : 'text-slate-400 hover:bg-white/[0.04] hover:text-slate-200'
+                  }`}
                 >
                   {isActive && (
                     <motion.div
-                      layoutId="activeSettingsNavPill"
-                      className="sm-nav-pill"
-                      transition={{
-                        type: 'spring',
-                        stiffness: 500,
-                        damping: 38,
-                      }}
+                      layoutId="settings-nav-active"
+                      transition={{ type: 'spring', stiffness: 460, damping: 32 }}
+                      className="pointer-events-none absolute inset-0 rounded-lg bg-white/[0.07] ring-1 ring-inset ring-white/[0.08]"
                     />
                   )}
-                  <span className="sm-nav-icon">
-                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
-                      {item.id === 'clock' && <><circle cx="12" cy="12" r="10" /><polyline points="12 6 12 12 16 14" /></>}
-                      {item.id === 'themes' && <><circle cx="12" cy="12" r="10" /><path d="M12 2a10 10 0 0 1 0 20" /><path d="M2 12h10" /></>}
-                      {item.id === 'stats' && <><line x1="18" y1="20" x2="18" y2="10" /><line x1="12" y1="20" x2="12" y2="4" /><line x1="6" y1="20" x2="6" y2="14" /></>}
-                      {item.id === 'quotes' && <><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" /></>}
-                      {item.id === 'extras' && <><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" /></>}
-                      {item.id === 'profile' && <><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" /><circle cx="12" cy="7" r="4" /></>}
-                    </svg>
-                  </span>
-                  <span className="sm-nav-label">{item.label}</span>
-                  {isActive && <span className="sm-nav-indicator" />}
+                  {isActive && (
+                    <span
+                      aria-hidden="true"
+                      className="pointer-events-none absolute left-0 top-1/2 hidden h-4 w-[2px] -translate-y-1/2 rounded-full bg-[#00df81] md:block"
+                    />
+                  )}
+                  <Icon
+                    className={`relative z-10 h-4 w-4 shrink-0 transition-colors ${
+                      isActive ? 'text-[#00df81]' : 'text-slate-500'
+                    }`}
+                  />
+                  <span className="relative z-10 whitespace-nowrap">{item.label}</span>
                 </button>
               );
             })}
           </nav>
-        </div>
+        </aside>
 
-        {/* Content */}
-        <div className="sm-content" ref={contentRef}>
-          <button
-            type="button"
-            onClick={onClose}
-            className="sm-close-btn"
-            title="Close settings"
-            aria-label="Close settings"
-          >
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-              <line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" />
-            </svg>
-          </button>
-
-          <AnimatePresence mode="wait" initial={false}>
-            <motion.div
-              key={activeSection}
-              initial={{ opacity: 0, y: 10, scale: 0.99 }}
-              animate={{ opacity: 1, y: 0, scale: 1 }}
-              exit={{ opacity: 0, y: -8, scale: 0.99, transition: { duration: 0.12, ease: [0.32, 0, 0.67, 0] } }}
-              transition={{ type: 'spring', stiffness: 420, damping: 26, mass: 0.7 }}
-              style={{ minHeight: '100%', willChange: 'opacity, transform', backfaceVisibility: 'hidden' }}
+        {/* ── Main Settings Pane ── */}
+        <div className="flex min-w-0 flex-1 flex-col">
+          {/* Persistent Section Header */}
+          <header className="flex shrink-0 items-center justify-between border-b border-white/[0.07] px-5 py-4 md:px-7">
+            <div className="min-w-0">
+              <h2 className="text-[17px] font-semibold tracking-[-0.015em] text-white">
+                {activeNav.label}
+              </h2>
+              <p className="mt-0.5 truncate text-xs text-slate-400">
+                {activeNav.description}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={onClose}
+              title="Close settings (Esc)"
+              aria-label="Close settings"
+              className="hidden h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-white/[0.07] bg-white/[0.03] text-slate-400 transition-colors hover:bg-white/[0.08] hover:text-white active:scale-95 cursor-pointer md:flex"
             >
+              <X className="h-4 w-4" />
+            </button>
+          </header>
 
-          {/* Clock Section */}
-          {activeSection === 'clock' && (
-            <div className="sm-section-body">
-              <div className="sm-section-kicker">
-                <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><circle cx="12" cy="12" r="10" /><polyline points="12 6 12 12 16 14" /></svg>
-                Clock
-              </div>
-              <h2 className="sm-section-title">Clock Settings</h2>
-              <p className="sm-section-desc">Customize how time is displayed on your dashboard</p>
-
-              {/* Format */}
-              <div className="sm-panel" style={{ marginBottom: 20 }}>
-                <div className="sm-panel-title">Time Format</div>
-                <div style={{ display: 'flex', gap: 10 }}>
-                  <button onClick={() => handleFormatChange('12')} className={`sm-format-card${clockFormat === '12' ? ' selected' : ''}`}>
-                    {clockFormat === '12' && <span className="sm-format-check"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="#000" strokeWidth="3"><polyline points="20 6 9 17 4 12" /></svg></span>}
-                    <div className="sm-format-time">2:24</div>
-                    <div className="sm-format-label">12-hour</div>
-                  </button>
-                  <button onClick={() => handleFormatChange('24')} className={`sm-format-card${clockFormat === '24' ? ' selected' : ''}`}>
-                    {clockFormat === '24' && <span className="sm-format-check"><svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="#000" strokeWidth="3"><polyline points="20 6 9 17 4 12" /></svg></span>}
-                    <div className="sm-format-time">14:24</div>
-                    <div className="sm-format-label">24-hour</div>
-                  </button>
-                </div>
-              </div>
-
-              {/* Color */}
-              <div className="sm-panel" style={{ marginBottom: 20 }}>
-                <div className="sm-panel-title">Clock Color</div>
-                <div className="sm-color-input-wrap" style={{ marginBottom: 12 }}>
-                  <input type="color" value={clockColor} onChange={(e) => handleColorChange(e.target.value)} className="sm-color-swatch" style={{ backgroundColor: clockColor }} />
-                  <input type="text" value={clockColor} onChange={(e) => handleColorChange(e.target.value)} className="sm-color-text-input" maxLength={7} placeholder="#ffffff" />
-                  <CosmicButton as="button" onClick={() => handleColorChange('#ffffff')} className="h-7 text-[11px] px-2.5 shrink-0">Reset</CosmicButton>
-                </div>
-                {colorHistory.length > 0 && (
-                  <div>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-                      <span style={{ fontFamily: 'JetBrains Mono', fontSize: 9.5, fontWeight: 700, letterSpacing: '0.07em', textTransform: 'uppercase', color: '#475569' }}>Recent Colors</span>
-                      <button onClick={clearColorHistory} style={{ fontFamily: 'JetBrains Mono', fontSize: 9, color: '#475569', background: 'none', border: 'none', cursor: 'pointer', letterSpacing: '0.05em', textTransform: 'uppercase' }}>Clear</button>
-                    </div>
-                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                      {colorHistory.map((color, i) => (
-                        <button key={i} onClick={() => handleColorChange(color)} className="sm-history-swatch" style={{ backgroundColor: color }} title={color} />
-                      ))}
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              {/* Clock Style */}
-              <div className="sm-panel">
-                <div className="sm-panel-title">Clock Typography</div>
-                <div className="sm-clock-grid">
-                  {clockStyles.map((style) => {
-                    const isSelected = clockStyle === style.value;
-                    return (
-                      <button
-                        key={style.value}
-                        onClick={() => handleStyleChange(style.value)}
-                        className={`sm-clock-card${isSelected ? ' selected' : ''}`}
-                      >
-                        <div style={{ position: 'absolute', inset: 0, pointerEvents: 'none' }}>
-                          <ClockPreview style={style.value} color={clockColor} />
-                        </div>
-                        {isSelected && (
-                          <div className="sm-clock-card-check">
-                            <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="#000" strokeWidth="3"><polyline points="20 6 9 17 4 12" /></svg>
+          {/* Scrollable Body */}
+          <div
+            ref={contentRef}
+            className="custom-scrollbar flex-1 overflow-y-auto px-5 py-6 md:px-7"
+          >
+            <AnimatePresence mode="wait" initial={false}>
+              <motion.div
+                key={activeSection}
+                initial={{ opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{
+                  opacity: 0,
+                  y: -6,
+                  transition: { duration: 0.11, ease: [0.32, 0, 0.67, 0] },
+                }}
+                transition={{ type: 'spring', stiffness: 420, damping: 28, mass: 0.7 }}
+                style={{ willChange: 'opacity, transform', backfaceVisibility: 'hidden' }}
+              >
+                {/* ═══════ GENERAL ═══════ */}
+                {activeSection === 'general' && (
+                  <div className="max-w-[640px] space-y-7">
+                    {/* Greetings & Quotes Group */}
+                    <section>
+                      <h3 className="mb-2.5 text-xs font-medium text-slate-400">
+                        Dashboard &amp; Greetings
+                      </h3>
+                      <div className="divide-y divide-white/[0.06] rounded-xl border border-white/[0.07] bg-white/[0.015]">
+                        <div className="flex items-center justify-between gap-4 px-4 py-3.5">
+                          <div>
+                            <div className="text-[13px] font-medium text-slate-100">
+                              Show greeting header
+                            </div>
+                            <div className="mt-0.5 text-xs text-slate-400">
+                              Display the daily greeting block above the clock
+                            </div>
                           </div>
-                        )}
-                        <div className="sm-clock-card-label">{style.name}</div>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* Themes Section */}
-          {activeSection === 'themes' && (
-            <div className="sm-section-body">
-              <div className="sm-section-kicker">
-                <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><circle cx="12" cy="12" r="10" /><path d="M12 2a10 10 0 0 1 0 20" /><path d="M2 12h10" /></svg>
-                Themes
-              </div>
-              <h2 className="sm-section-title">Appearance</h2>
-              <p className="sm-section-desc">Wallpapers, transparency, and DevTools overlay settings</p>
-
-              {/* Upload */}
-              <div className="sm-panel" style={{ marginBottom: 20 }}>
-                <div className="sm-panel-title">Wallpaper Source</div>
-                <input type="file" accept="image/*,image/gif,video/mp4,video/webm,video/ogg" onChange={handleFileUpload} className="hidden" id="wallpaperUpload" />
-                <label htmlFor="wallpaperUpload" className="sm-upload-btn">
-                  <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" /><polyline points="17 8 12 3 7 8" /><line x1="12" y1="3" x2="12" y2="15" /></svg>
-                  Upload GIF / Video / Image
-                </label>
-                {uploadError && (
-                  <p role="alert" style={{ fontFamily: 'JetBrains Mono', fontSize: 11, color: '#fb7185', marginBottom: 12 }}>
-                    {uploadError}
-                  </p>
-                )}
-
-                <div className="sm-bg-grid">
-                  {customPreviewUrl && (
-                    <button onClick={handleCustomBackgroundSelect} className={`sm-bg-thumb${selectedBg === 'custom' ? ' selected' : ''}`} title="Custom wallpaper">
-                      {customMediaType === 'video' ? (
-                        <video src={customPreviewUrl} autoPlay muted loop playsInline style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
-                      ) : (
-                        <Image
-                          src={customPreviewUrl}
-                          alt="Custom wallpaper"
-                          width={160}
-                          height={90}
-                          unoptimized
-                          style={{ width: '100%', height: '100%', objectFit: 'cover' }}
-                        />
-                      )}
-                      <span className="sm-bg-custom-label">Custom</span>
-                    </button>
-                  )}
-                  {backgrounds.map((bg, i) => (
-                    <button key={i} onClick={() => handleBackgroundChange(bg.path)} className={`sm-bg-thumb${selectedBg === bg.path ? ' selected' : ''}`} title={bg.name}>
-                      {bg.mediaType === 'video' ? (
-                        <video src={bg.path} muted loop playsInline style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
-                      ) : (
-                        <Image
-                          src={bg.path}
-                          alt={bg.name}
-                          width={160}
-                          height={90}
-                          style={{ width: '100%', height: '100%', objectFit: 'cover' }}
-                        />
-                      )}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {/* Wallpaper opacity */}
-              <div className="sm-slider-card">
-                <div className="sm-slider-header">
-                  <div>
-                    <div className="sm-slider-title">Wallpaper Transparency</div>
-                    <div className="sm-slider-subtitle">Adjust background opacity live</div>
-                  </div>
-                </div>
-                <div style={{ display: 'flex', justifyContent: 'center', overflow: 'hidden' }}>
-                  <ExposureSlider min={0} max={100} step={5} value={wallpaperOpacity} onChange={handleWallpaperOpacityChange} accentColor="#00df81" showIndicator={true} />
-                </div>
-              </div>
-
-              {/* DevTools opacity */}
-              <div className="sm-slider-card">
-                <div className="sm-slider-header">
-                  <div>
-                    <div className="sm-slider-title">DevTools Transparency</div>
-                    <div className="sm-slider-subtitle">Adjust DevTools panel opacity live</div>
-                  </div>
-                </div>
-                <div style={{ display: 'flex', justifyContent: 'center', overflow: 'hidden' }}>
-                  <ExposureSlider min={10} max={100} step={5} value={devtoolsOpacity} onChange={handleDevtoolsOpacityChange} accentColor="#00df81" showIndicator={true} />
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* Quotes Section */}
-          {activeSection === 'quotes' && (
-            <div className="sm-section-body">
-              <div className="sm-section-kicker">
-                <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" /></svg>
-                Quotes
-              </div>
-              <h2 className="sm-section-title">Greetings & Quotes</h2>
-              <p className="sm-section-desc">Control how the dashboard greets you each session</p>
-
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                <div className="sm-toggle-row">
-                  <div>
-                    <div className="sm-toggle-label">Dynamic greetings</div>
-                    <div className="sm-toggle-desc">Context-aware greetings based on time of day</div>
-                  </div>
-                  <AppleSwitch checked={dynamicGreetings} onCheckedChange={(checked) => { setDynamicGreetings(checked); localStorage.setItem('dynamicGreetings', checked.toString()); window.dispatchEvent(new CustomEvent('prism:greeting-settings')); }} size="sm" aria-label="Show dynamic greetings" />
-                </div>
-
-                <div className="sm-toggle-row">
-                  <div>
-                    <div className="sm-toggle-label">Show greetings</div>
-                    <div className="sm-toggle-desc">Display the greeting block on the dashboard</div>
-                  </div>
-                  <AppleSwitch checked={showGreetings} onCheckedChange={(checked) => { setShowGreetings(checked); localStorage.setItem('showGreetings', checked.toString()); window.dispatchEvent(new CustomEvent('prism:greeting-settings')); }} size="sm" aria-label="Show greetings" />
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* Extras Section */}
-          {activeSection === 'extras' && (
-            <div className="sm-section-body">
-              <div className="sm-section-kicker">
-                <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2" /></svg>
-                Extras
-              </div>
-              <h2 className="sm-section-title">System Extras</h2>
-              <p className="sm-section-desc">Fine-tune Dynamic Island and OS-level behaviour</p>
-
-              <div className="sm-panel">
-                <div className="sm-panel-title">Dynamic Island</div>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                  <div className="sm-toggle-row">
-                    <div>
-                      <div className="sm-toggle-label">Enable Dynamic Island</div>
-                      <div className="sm-toggle-desc">Floating time pill at the top of the screen</div>
-                    </div>
-                    <AppleSwitch checked={dynamicIsland} onCheckedChange={(checked) => { setDynamicIsland(checked); localStorage.setItem('dynamicIsland', checked.toString()); window.dispatchEvent(new CustomEvent('prism:island-settings')); }} size="sm" aria-label="Enable Dynamic Island" />
-                  </div>
-                  <div className="sm-toggle-row">
-                    <div>
-                      <div className="sm-toggle-label">Show seconds</div>
-                      <div className="sm-toggle-desc">Display seconds in the collapsed pill</div>
-                    </div>
-                    <AppleSwitch checked={dynamicIslandSeconds} onCheckedChange={(checked) => { setDynamicIslandSeconds(checked); localStorage.setItem('dynamicIslandSeconds', checked.toString()); window.dispatchEvent(new CustomEvent('prism:island-settings')); }} size="sm" aria-label="Show seconds in Dynamic Island" />
-                  </div>
-                  <div className="sm-toggle-row">
-                    <div>
-                      <div className="sm-toggle-label">Auto-expand on events</div>
-                      <div className="sm-toggle-desc">Expand when app notifications arrive</div>
-                    </div>
-                    <AppleSwitch checked={dynamicIslandExpand} onCheckedChange={(checked) => { setDynamicIslandExpand(checked); localStorage.setItem('dynamicIslandExpand', checked.toString()); window.dispatchEvent(new CustomEvent('prism:island-settings')); }} size="sm" aria-label="Auto-expand Dynamic Island on events" />
-                  </div>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* Stats Section */}
-          {activeSection === 'stats' && (
-            <div className="sm-section-body">
-              <div className="sm-section-kicker">
-                <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><line x1="18" y1="20" x2="18" y2="10" /><line x1="12" y1="20" x2="12" y2="4" /><line x1="6" y1="20" x2="6" y2="14" /></svg>
-                Stats
-              </div>
-              <h2 className="sm-section-title">Workspace Telemetry</h2>
-              <p className="sm-section-desc">Live local storage and IndexedDB metrics across your PrismSpace tools</p>
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 mb-4">
-                {[
-                  { label: 'Bookmarks Saved', value: workspaceStats.bookmarks, accent: '#00df81' },
-                  { label: 'Tasks Pending', value: workspaceStats.todosPending, accent: '#fbbf24' },
-                  { label: 'Tasks Completed', value: workspaceStats.todosDone, accent: '#00df81' },
-                  { label: 'Notepad Tabs', value: workspaceStats.notes, accent: '#ffffff' },
-                  { label: 'Swarm Sessions', value: workspaceStats.swarmChats, accent: '#00df81' },
-                  { label: 'BYOK Providers', value: `${workspaceStats.byokConfigured}/${BYOK_PROVIDERS.length}`, accent: '#cbd5e1' },
-                ].map((stat) => (
-                  <div key={stat.label} className="sm-panel" style={{ padding: '16px' }}>
-                    <div style={{ fontFamily: 'JetBrains Mono', fontSize: 10, fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.07em', color: '#94a3b8', marginBottom: 6 }}>
-                      {stat.label}
-                    </div>
-                    <div style={{ fontFamily: 'JetBrains Mono', fontSize: 24, fontWeight: 800, color: stat.accent, fontVariantNumeric: 'tabular-nums' }}>
-                      {stat.value}
-                    </div>
-                  </div>
-                ))}
-              </div>
-              <div className="sm-panel" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
-                <span style={{ fontFamily: 'JetBrains Mono', fontSize: 11, color: '#94a3b8' }}>
-                  All workspace state persists locally in IndexedDB and browser storage.
-                </span>
-                <span className="live-status-badge">LOCAL FIRST</span>
-              </div>
-            </div>
-          )}
-
-          {/* Profile Section */}
-          {activeSection === 'profile' && (
-            <div className="sm-section-body">
-              <div className="sm-section-kicker">
-                <svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" /><circle cx="12" cy="7" r="4" /></svg>
-                Profile
-              </div>
-              <h2 className="sm-section-title">User Profile</h2>
-              <p className="sm-section-desc" style={{ marginBottom: 20 }}>Manage your identity across PrismSpace OS</p>
-
-              <div className="sm-profile-grid">
-                {/* LEFT: editor */}
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-
-                  {/* Avatar */}
-                  <div className="sm-panel">
-                    <div className="sm-panel-title">Avatar</div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 16 }}>
-                      <AvatarPicker
-                        currentAvatar={avatar}
-                        onAvatarChange={async (newAvatar) => {
-                          setAvatar(newAvatar);
-                          setCardAvatarUrl('');
-                          await db.user_profile.update('current', { avatar: newAvatar, updatedAt: new Date() });
-                        }}
-                      />
-                      <div style={{ flex: 1 }}>
-                        <p style={{ fontSize: 12, color: '#64748b', marginBottom: 8 }}>Choose an emoji or upload a photo</p>
-                        <label htmlFor="profile-card-img-upload" className="sm-upload-icon-btn">
-                          <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><rect x="3" y="3" width="18" height="18" rx="2" /><circle cx="8.5" cy="8.5" r="1.5" /><polyline points="21 15 16 10 5 21" /></svg>
-                          Upload image
-                          <input id="profile-card-img-upload" type="file" accept="image/*" className="hidden" onChange={(e) => { const file = e.target.files?.[0]; if (!file) return; const reader = new FileReader(); reader.onload = (ev) => { setCardAvatarUrl(ev.target?.result as string); }; reader.readAsDataURL(file); }} />
-                        </label>
-                        {cardAvatarUrl && (
-                          <button onClick={() => setCardAvatarUrl('')} style={{ marginLeft: 8, fontFamily: 'JetBrains Mono', fontSize: 10, color: '#475569', background: 'none', border: 'none', cursor: 'pointer' }}>✕ Remove</button>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Display Name */}
-                  <div className="sm-panel">
-                    <div className="sm-panel-title">Display Name</div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                      {isEditingUsername ? (
-                        <>
-                          <input
-                            type="text"
-                            value={tempUsername}
-                            onChange={(e) => setTempUsername(e.target.value)}
-                            onKeyDown={async (e) => {
-                              if (e.key === 'Enter') {
-                                const trimmed = tempUsername.trim();
-                                if (trimmed) { setUsername(trimmed); await db.user_profile.update('current', { username: trimmed, updatedAt: new Date() }); setIsEditingUsername(false); }
-                              } else if (e.key === 'Escape') { setIsEditingUsername(false); }
+                          <AppleSwitch
+                            checked={showGreetings}
+                            onCheckedChange={(checked) => {
+                              setShowGreetings(checked);
+                              localStorage.setItem('showGreetings', checked.toString());
+                              window.dispatchEvent(new CustomEvent('prism:greeting-settings'));
                             }}
-                            className="sm-input"
-                            style={{ flex: 1 }}
-                            placeholder="Enter display name"
-                            autoFocus
+                            size="sm"
+                            aria-label="Show greeting header"
                           />
-                          <CosmicButton as="button" onClick={async () => { const t = tempUsername.trim(); if (t) { setUsername(t); await db.user_profile.update('current', { username: t, updatedAt: new Date() }); setIsEditingUsername(false); } }} className="h-8 text-xs px-3">Save</CosmicButton>
-                          <button onClick={() => setIsEditingUsername(false)} className="sm-cancel-btn">Cancel</button>
-                        </>
-                      ) : (
-                        <>
-                          <div className="sm-input" style={{ flex: 1, cursor: 'default' }}>{username}</div>
-                          <CosmicButton as="button" onClick={() => { setTempUsername(username); setIsEditingUsername(true); }} className="h-8 text-xs px-3">Edit</CosmicButton>
-                        </>
-                      )}
-                    </div>
-                    <p style={{ fontFamily: 'JetBrains Mono', fontSize: 10, color: '#475569', marginTop: 8 }}>Appears on your profile card and dashboard greeting</p>
-                  </div>
+                        </div>
 
-                  {/* Handle & Title */}
-                  <div className="sm-panel">
-                    <div className="sm-panel-title">Card Details</div>
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-                      <div>
-                        <label className="sm-input-label">@Handle</label>
-                        <div className="sm-handle-prefix">
-                          <span className="sm-handle-at">@</span>
-                          <input
-                            type="text"
-                            value={cardHandle}
-                            placeholder={username.toLowerCase().replace(/\s+/g, '')}
-                            onChange={(e) => {
-                              const next = e.target.value.replace(/\s+/g, '').toLowerCase();
-                              setCardHandle(next);
-                              localStorage.setItem('profile_card_handle', next);
+                        <div className="flex items-center justify-between gap-4 px-4 py-3.5">
+                          <div>
+                            <div className="text-[13px] font-medium text-slate-100">
+                              Daily wisdom quote
+                            </div>
+                            <div className="mt-0.5 text-xs text-slate-400">
+                              Show rotating quotes in the top-right corner on desktop
+                            </div>
+                          </div>
+                          <AppleSwitch
+                            checked={dynamicGreetings}
+                            onCheckedChange={(checked) => {
+                              setDynamicGreetings(checked);
+                              localStorage.setItem('dynamicGreetings', checked.toString());
+                              window.dispatchEvent(new CustomEvent('prism:greeting-settings'));
                             }}
-                            className="sm-handle-input"
+                            size="sm"
+                            aria-label="Daily wisdom quote"
                           />
                         </div>
                       </div>
-                      <div>
-                        <label className="sm-input-label">Title / Role</label>
-                        <input
-                          type="text"
-                          value={cardTitle}
-                          onChange={(e) => {
-                            setCardTitle(e.target.value);
-                            localStorage.setItem('profile_card_title', e.target.value);
-                          }}
-                          className="sm-input"
-                          placeholder="e.g. Software Engineer"
-                        />
-                      </div>
-                      <div>
-                        <label className="sm-input-label">Tagline</label>
-                        <input
-                          type="text"
-                          value={cardTagline}
-                          onChange={(e) => {
-                            setCardTagline(e.target.value);
-                            localStorage.setItem('profile_card_tagline', e.target.value);
-                          }}
-                          className="sm-input"
-                          placeholder="e.g. You code it. Now orchestrate."
-                        />
-                      </div>
-                    </div>
-                  </div>
+                    </section>
 
-                  {/* Profile Tags & Skills */}
-                  <div className="sm-panel">
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 6 }}>
-                      <div className="sm-panel-title" style={{ margin: 0 }}>Profile Tags & Skills</div>
-                      <span style={{ fontFamily: 'JetBrains Mono', fontSize: 11, color: '#00df81', background: 'rgba(0,223,129,0.1)', padding: '2px 8px', borderRadius: 12, border: '1px solid rgba(0,223,129,0.25)' }}>
-                        {cardTags.length} / 8 tags
-                      </span>
-                    </div>
-                    <p style={{ fontFamily: 'JetBrains Mono', fontSize: 11, color: '#64748b', marginBottom: 12 }}>
-                      Skills, technologies, and specializations printed directly onto your 3D badge.
-                    </p>
-
-                    {/* Active tags */}
-                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 12, minHeight: 32 }}>
-                      {cardTags.map((tag) => (
-                        <span
-                          key={tag}
-                          style={{
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: 6,
-                            background: 'rgba(255, 255, 255, 0.05)',
-                            border: '1px solid rgba(0, 223, 129, 0.35)',
-                            padding: '4px 10px',
-                            borderRadius: 8,
-                            fontSize: 12,
-                            fontFamily: 'JetBrains Mono',
-                            color: '#e2e8f0',
-                          }}
-                        >
-                          <span style={{ color: '#00df81', fontWeight: 600 }}>#</span>
-                          {tag}
-                          <button
-                            type="button"
-                            onClick={() => handleRemoveTag(tag)}
-                            title={`Remove ${tag}`}
-                            style={{
-                              background: 'none',
-                              border: 'none',
-                              color: '#94a3b8',
-                              cursor: 'pointer',
-                              padding: '0 2px',
-                              display: 'flex',
-                              alignItems: 'center',
-                              justifyContent: 'center',
-                              fontSize: 14,
-                              lineHeight: 1,
-                              borderRadius: 4,
-                            }}
-                            onMouseEnter={(e) => (e.currentTarget.style.color = '#ef4444')}
-                            onMouseLeave={(e) => (e.currentTarget.style.color = '#94a3b8')}
+                    {/* Local Workspace Summary */}
+                    <section>
+                      <div className="mb-2.5 flex items-center justify-between">
+                        <h3 className="text-xs font-medium text-slate-400">
+                          Local Workspace Data
+                        </h3>
+                        <span className="text-[11px] text-slate-500">
+                          Stored in IndexedDB &amp; browser storage
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-2 divide-y divide-white/[0.06] overflow-hidden rounded-xl border border-white/[0.07] bg-white/[0.015] sm:grid-cols-3 sm:divide-y-0">
+                        {[
+                          { label: 'Bookmarks', value: workspaceStats.bookmarks },
+                          { label: 'Pending tasks', value: workspaceStats.todosPending },
+                          { label: 'Completed tasks', value: workspaceStats.todosDone },
+                          { label: 'Notepad tabs', value: workspaceStats.notes },
+                          { label: 'Swarm chats', value: workspaceStats.swarmChats },
+                          { label: 'API keys active', value: `${workspaceStats.byokConfigured}/${BYOK_PROVIDERS.length}` },
+                        ].map((item, idx) => (
+                          <div
+                            key={item.label}
+                            className={`px-4 py-3 ${
+                              idx % 3 !== 2 ? 'sm:border-r sm:border-white/[0.06]' : ''
+                            } ${idx < 3 ? 'sm:border-b sm:border-white/[0.06]' : ''}`}
                           >
-                            ×
-                          </button>
-                        </span>
-                      ))}
-                      {cardTags.length === 0 && (
-                        <span style={{ fontSize: 12, color: '#64748b', fontStyle: 'italic', padding: '4px 0' }}>
-                          No tags added yet. Add some below!
-                        </span>
-                      )}
-                    </div>
-
-                    {/* Add Tag Input */}
-                    <div style={{ display: 'flex', gap: 8, marginBottom: 14 }}>
-                      <input
-                        type="text"
-                        value={newTagInput}
-                        onChange={(e) => setNewTagInput(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') {
-                            e.preventDefault();
-                            handleAddTag(newTagInput);
-                          }
-                        }}
-                        placeholder="Add a tag (e.g. Rust, UI/UX, WebGL)..."
-                        className="sm-input"
-                        style={{ flex: 1, fontSize: 12 }}
-                        maxLength={20}
-                      />
-                      <CosmicButton
-                        as="button"
-                        onClick={() => handleAddTag(newTagInput)}
-                        disabled={!newTagInput.trim() || cardTags.length >= 8}
-                        className="h-8 text-xs px-3"
-                      >
-                        + Add
-                      </CosmicButton>
-                    </div>
-
-                    {/* Quick suggestion pills */}
-                    <div>
-                      <div style={{ fontFamily: 'JetBrains Mono', fontSize: 10, color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: 6 }}>
-                        Suggestions:
+                            <div className="text-[11px] text-slate-400">{item.label}</div>
+                            <div
+                              className="mt-0.5 text-base font-semibold text-white"
+                              style={{ fontVariantNumeric: 'tabular-nums' }}
+                            >
+                              {item.value}
+                            </div>
+                          </div>
+                        ))}
                       </div>
-                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-                        {['React', 'Next.js', 'TypeScript', 'AI/ML', 'Full-stack', 'Python', 'Cybersecurity', 'Rust', 'UI/UX', 'Cloud'].map((suggestion) => {
-                          const isAlreadyAdded = cardTags.some((t) => t.toLowerCase() === suggestion.toLowerCase());
-                          if (isAlreadyAdded) return null;
+                    </section>
+                  </div>
+                )}
+
+                {/* ═══════ CLOCK ═══════ */}
+                {activeSection === 'clock' && (
+                  <div className="max-w-[660px] space-y-7">
+                    {/* Live Preview Strip */}
+                    <div className="flex items-center justify-between rounded-xl border border-white/[0.07] bg-[#070a0f] px-5 py-4">
+                      <div>
+                        <div className="text-xs font-medium text-slate-400">Live preview</div>
+                        <div className="mt-0.5 text-[11px] text-slate-500">
+                          {clockStyles.find((s) => s.value === clockStyle)?.name} · {clockFormat}-hour
+                        </div>
+                      </div>
+                      <div
+                        className={`text-4xl leading-none ${clockStyleClasses[clockStyle] || clockStyleClasses.default}`}
+                        style={{ color: clockColor, fontVariantNumeric: 'tabular-nums' }}
+                      >
+                        {clockFormat === '12' ? '2:24' : '14:24'}
+                      </div>
+                    </div>
+
+                    {/* Format & Color Group */}
+                    <section>
+                      <h3 className="mb-2.5 text-xs font-medium text-slate-400">
+                        Format &amp; Color
+                      </h3>
+                      <div className="divide-y divide-white/[0.06] rounded-xl border border-white/[0.07] bg-white/[0.015]">
+                        {/* Format Segmented Control */}
+                        <div className="flex flex-wrap items-center justify-between gap-4 px-4 py-3.5">
+                          <div>
+                            <div className="text-[13px] font-medium text-slate-100">Time format</div>
+                            <div className="mt-0.5 text-xs text-slate-400">
+                              Applies to dashboard clock
+                            </div>
+                          </div>
+                          <div
+                            role="radiogroup"
+                            aria-label="Time format"
+                            className="inline-flex rounded-lg border border-white/[0.08] bg-black/40 p-0.5"
+                          >
+                            {(['12', '24'] as const).map((fmt) => {
+                              const selected = clockFormat === fmt;
+                              return (
+                                <button
+                                  key={fmt}
+                                  type="button"
+                                  role="radio"
+                                  aria-checked={selected}
+                                  onClick={() => handleFormatChange(fmt)}
+                                  className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                                    selected
+                                      ? 'bg-white/[0.12] text-white'
+                                      : 'text-slate-400 hover:text-slate-200'
+                                  }`}
+                                >
+                                  {fmt}-hour
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+
+                        {/* Color Picker Row */}
+                        <div className="space-y-3 px-4 py-3.5">
+                          <div className="flex flex-wrap items-center justify-between gap-3">
+                            <div>
+                              <div className="text-[13px] font-medium text-slate-100">Clock color</div>
+                              <div className="mt-0.5 text-xs text-slate-400">
+                                Choose a preset or enter any hex color
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-2">
+                              <div className="flex items-center gap-1.5">
+                                {PRESET_CLOCK_COLORS.map((preset) => {
+                                  const active = clockColor.toLowerCase() === preset.toLowerCase();
+                                  return (
+                                    <button
+                                      key={preset}
+                                      type="button"
+                                      onClick={() => handleColorChange(preset)}
+                                      aria-label={`Set clock color ${preset}`}
+                                      className={`h-6 w-6 rounded-full border transition-transform hover:scale-110 cursor-pointer ${
+                                        active
+                                          ? 'border-white ring-2 ring-[#00df81]/60'
+                                          : 'border-white/20'
+                                      }`}
+                                      style={{ backgroundColor: preset }}
+                                    />
+                                  );
+                                })}
+                              </div>
+
+                              <div className="mx-1 h-5 w-px bg-white/[0.08]" />
+
+                              <label className="relative flex h-7 w-7 cursor-pointer items-center justify-center overflow-hidden rounded-md border border-white/15">
+                                <input
+                                  type="color"
+                                  aria-label="Pick custom clock color"
+                                  value={clockColor}
+                                  onChange={(e) => handleColorChange(e.target.value)}
+                                  className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+                                />
+                                <span
+                                  className="h-full w-full"
+                                  style={{ backgroundColor: clockColor }}
+                                />
+                              </label>
+
+                              <input
+                                type="text"
+                                aria-label="Clock color hex code"
+                                value={clockColor}
+                                onChange={(e) => handleColorChange(e.target.value)}
+                                maxLength={7}
+                                placeholder="#ffffff"
+                                className="w-[78px] rounded-md border border-white/[0.08] bg-black/40 px-2 py-1 font-mono text-xs text-slate-200 focus:border-[#00df81]/50 focus:outline-none"
+                              />
+
+                              <button
+                                type="button"
+                                onClick={() => handleColorChange('#ffffff')}
+                                title="Reset to white"
+                                aria-label="Reset clock color"
+                                className="flex h-7 w-7 items-center justify-center rounded-md border border-white/[0.08] bg-white/[0.03] text-slate-400 transition-colors hover:bg-white/[0.08] hover:text-white cursor-pointer"
+                              >
+                                <RotateCcw className="h-3.5 w-3.5" />
+                              </button>
+                            </div>
+                          </div>
+
+                          {colorHistory.length > 0 && (
+                            <div className="flex items-center justify-between border-t border-white/[0.05] pt-2.5">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="mr-1 text-[11px] text-slate-500">Recent</span>
+                                {colorHistory.map((color, i) => (
+                                  <button
+                                    key={`${color}-${i}`}
+                                    type="button"
+                                    onClick={() => handleColorChange(color)}
+                                    title={color}
+                                    aria-label={`Use recent color ${color}`}
+                                    className="h-5 w-5 rounded border border-white/15 transition-transform hover:scale-110 cursor-pointer"
+                                    style={{ backgroundColor: color }}
+                                  />
+                                ))}
+                              </div>
+                              <button
+                                type="button"
+                                onClick={clearColorHistory}
+                                className="text-[11px] text-slate-500 transition-colors hover:text-slate-300 cursor-pointer"
+                              >
+                                Clear
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    </section>
+
+                    {/* Typography Grid */}
+                    <section>
+                      <h3 className="mb-2.5 text-xs font-medium text-slate-400">
+                        Typeface
+                      </h3>
+                      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
+                        {clockStyles.map((style) => {
+                          const isSelected = clockStyle === style.value;
                           return (
                             <button
-                              key={suggestion}
+                              key={style.value}
                               type="button"
-                              onClick={() => handleAddTag(suggestion)}
-                              style={{
-                                background: 'rgba(255, 255, 255, 0.03)',
-                                border: '1px dashed rgba(255, 255, 255, 0.15)',
-                                color: '#94a3b8',
-                                padding: '3px 8px',
-                                borderRadius: 6,
-                                fontSize: 11,
-                                fontFamily: 'JetBrains Mono',
-                                cursor: 'pointer',
-                                transition: 'all 0.15s ease',
-                              }}
-                              onMouseEnter={(e) => {
-                                e.currentTarget.style.borderColor = 'rgba(0, 223, 129, 0.5)';
-                                e.currentTarget.style.color = '#00df81';
-                              }}
-                              onMouseLeave={(e) => {
-                                e.currentTarget.style.borderColor = 'rgba(255, 255, 255, 0.15)';
-                                e.currentTarget.style.color = '#94a3b8';
-                              }}
+                              onClick={() => handleStyleChange(style.value)}
+                              className={`group relative aspect-[16/10] overflow-hidden rounded-xl border text-left transition-all cursor-pointer ${
+                                isSelected
+                                  ? 'border-[#00df81] ring-1 ring-[#00df81]/40'
+                                  : 'border-white/[0.08] hover:border-white/25'
+                              }`}
                             >
-                              + {suggestion}
+                              <div className="pointer-events-none absolute inset-0">
+                                <ClockPreview style={style.value} color={clockColor} />
+                              </div>
+                              {isSelected && (
+                                <span className="absolute right-2 top-2 flex h-5 w-5 items-center justify-center rounded-full bg-[#00df81] text-[#06190e]">
+                                  <Check className="h-3 w-3 stroke-[3]" />
+                                </span>
+                              )}
+                              <div
+                                className={`absolute inset-x-0 bottom-0 px-2.5 py-1.5 text-[11px] font-medium backdrop-blur-sm ${
+                                  isSelected
+                                    ? 'bg-black/75 text-[#00df81]'
+                                    : 'bg-black/60 text-slate-300'
+                                }`}
+                              >
+                                {style.name}
+                              </div>
                             </button>
                           );
                         })}
                       </div>
-                    </div>
+                    </section>
                   </div>
+                )}
 
-                  {/* Account info */}
-                  <div className="sm-panel">
-                    <div className="sm-panel-title">Account Metadata</div>
-                    <div className="sm-meta-row">
-                      <span className="sm-meta-key">Profile created</span>
-                      <span className="sm-meta-val">{profileDates.created}</span>
-                    </div>
-                    <div className="sm-meta-row">
-                      <span className="sm-meta-key">Last updated</span>
-                      <span className="sm-meta-val">{profileDates.updated}</span>
-                    </div>
-                  </div>
-                </div>
+                {/* ═══════ APPEARANCE ═══════ */}
+                {activeSection === 'appearance' && (
+                  <div className="max-w-[660px] space-y-7">
+                    {/* Wallpaper Selection */}
+                    <section>
+                      <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+                        <h3 className="text-xs font-medium text-slate-400">
+                          Wallpaper
+                        </h3>
+                        <label
+                          htmlFor="wallpaperUpload"
+                          className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-white/[0.09] bg-white/[0.04] px-2.5 py-1.5 text-xs font-medium text-slate-200 transition-colors hover:bg-white/[0.08] hover:text-white"
+                        >
+                          <Upload className="h-3.5 w-3.5 text-slate-400" />
+                          <span>Upload custom</span>
+                          <input
+                            type="file"
+                            accept="image/*,image/gif,video/mp4,video/webm,video/ogg"
+                            onChange={handleFileUpload}
+                            className="hidden"
+                            id="wallpaperUpload"
+                          />
+                        </label>
+                      </div>
 
-                {/* RIGHT: live 3D Lanyard card preview */}
-                <div style={{ position: 'sticky', top: 0, display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
-                  <div className="sm-preview-label" style={{ alignSelf: 'flex-start', marginBottom: 8 }}>
-                    <span className="sm-preview-dot" />
-                    Live 3D ID Badge
+                      {uploadError && (
+                        <p role="alert" className="mb-3 text-xs text-rose-400">
+                          {uploadError}
+                        </p>
+                      )}
+
+                      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 md:grid-cols-4">
+                        {customPreviewUrl && (
+                          <button
+                            type="button"
+                            onClick={handleCustomBackgroundSelect}
+                            title="Custom wallpaper"
+                            className={`relative aspect-video overflow-hidden rounded-xl border transition-all cursor-pointer ${
+                              selectedBg === 'custom'
+                                ? 'border-[#00df81] ring-1 ring-[#00df81]/40'
+                                : 'border-white/[0.08] hover:border-white/25'
+                            }`}
+                          >
+                            {customMediaType === 'video' ? (
+                              <video
+                                src={customPreviewUrl}
+                                autoPlay
+                                muted
+                                loop
+                                playsInline
+                                className="h-full w-full object-cover"
+                              />
+                            ) : (
+                              <Image
+                                src={customPreviewUrl}
+                                alt="Custom wallpaper"
+                                width={160}
+                                height={90}
+                                unoptimized
+                                className="h-full w-full object-cover"
+                              />
+                            )}
+                            <span className="absolute left-1.5 top-1.5 rounded bg-black/75 px-1.5 py-0.5 text-[10px] font-medium text-[#00df81]">
+                              Custom
+                            </span>
+                          </button>
+                        )}
+                        {backgrounds.map((bg) => {
+                          const isSelected = selectedBg === bg.path;
+                          return (
+                            <button
+                              key={bg.path}
+                              type="button"
+                              onClick={() => handleBackgroundChange(bg.path)}
+                              title={bg.name}
+                              className={`relative aspect-video overflow-hidden rounded-xl border transition-all cursor-pointer ${
+                                isSelected
+                                  ? 'border-[#00df81] ring-1 ring-[#00df81]/40'
+                                  : 'border-white/[0.08] hover:border-white/25'
+                              }`}
+                            >
+                              {bg.mediaType === 'video' ? (
+                                <video
+                                  src={bg.path}
+                                  muted
+                                  loop
+                                  playsInline
+                                  className="h-full w-full object-cover"
+                                />
+                              ) : (
+                                <Image
+                                  src={bg.path}
+                                  alt={bg.name}
+                                  width={160}
+                                  height={90}
+                                  className="h-full w-full object-cover"
+                                />
+                              )}
+                              {isSelected && (
+                                <span className="absolute right-1.5 top-1.5 flex h-4 w-4 items-center justify-center rounded-full bg-[#00df81] text-[#06190e]">
+                                  <Check className="h-2.5 w-2.5 stroke-[3]" />
+                                </span>
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </section>
+
+                    {/* Opacity Controls */}
+                    <section>
+                      <h3 className="mb-2.5 text-xs font-medium text-slate-400">
+                        Surface Opacity
+                      </h3>
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                        <div className="rounded-xl border border-white/[0.07] bg-white/[0.015] p-4">
+                          <div className="mb-3 flex items-center justify-between">
+                            <div>
+                              <div className="text-[13px] font-medium text-slate-100">
+                                Wallpaper opacity
+                              </div>
+                              <div className="text-[11px] text-slate-400">
+                                Dim background for higher contrast
+                              </div>
+                            </div>
+                            <span
+                              className="font-mono text-xs font-semibold text-slate-200"
+                              style={{ fontVariantNumeric: 'tabular-nums' }}
+                            >
+                              {wallpaperOpacity}%
+                            </span>
+                          </div>
+                          <div className="flex justify-center overflow-hidden">
+                            <ExposureSlider
+                              min={0}
+                              max={100}
+                              step={5}
+                              value={wallpaperOpacity}
+                              onChange={handleWallpaperOpacityChange}
+                              accentColor="#00df81"
+                              showIndicator={true}
+                            />
+                          </div>
+                        </div>
+
+                        <div className="rounded-xl border border-white/[0.07] bg-white/[0.015] p-4">
+                          <div className="mb-3 flex items-center justify-between">
+                            <div>
+                              <div className="text-[13px] font-medium text-slate-100">
+                                Panel opacity
+                              </div>
+                              <div className="text-[11px] text-slate-400">
+                                DevTools &amp; drawer translucency
+                              </div>
+                            </div>
+                            <span
+                              className="font-mono text-xs font-semibold text-slate-200"
+                              style={{ fontVariantNumeric: 'tabular-nums' }}
+                            >
+                              {devtoolsOpacity}%
+                            </span>
+                          </div>
+                          <div className="flex justify-center overflow-hidden">
+                            <ExposureSlider
+                              min={10}
+                              max={100}
+                              step={5}
+                              value={devtoolsOpacity}
+                              onChange={handleDevtoolsOpacityChange}
+                              accentColor="#00df81"
+                              showIndicator={true}
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    </section>
                   </div>
-                  <div
-                    style={{
-                      width: '100%',
-                      maxWidth: 420,
-                      height: 640,
-                      borderRadius: 20,
-                      border: '1px solid rgba(255, 255, 255, 0.08)',
-                      background: 'radial-gradient(ellipse at 50% 12%, rgba(0, 223, 129, 0.06) 0%, rgba(7, 11, 17, 0.95) 75%)',
-                      position: 'relative',
-                      overflow: 'hidden',
-                      boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.7), inset 0 1px 0 rgba(255, 255, 255, 0.08)',
-                    }}
-                  >
-                    <Lanyard
-                      frontImage={lanyardFrontImage}
-                      transparent={true}
-                      position={[0, -1.45, 12.2]}
-                      cardScale={3.3}
-                      lanyardWidth={1.3}
-                    />
+                )}
+
+                {/* ═══════ PROFILE ═══════ */}
+                {activeSection === 'profile' && (
+                  <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-[1fr_320px]">
+                    {/* Left Column: Form */}
+                    <div className="space-y-6">
+                      {/* Identity */}
+                      <section>
+                        <h3 className="mb-2.5 text-xs font-medium text-slate-400">
+                          Identity
+                        </h3>
+                        <div className="divide-y divide-white/[0.06] rounded-xl border border-white/[0.07] bg-white/[0.015]">
+                          {/* Avatar */}
+                          <div className="flex items-center gap-4 px-4 py-4">
+                            <AvatarPicker
+                              currentAvatar={avatar}
+                              onAvatarChange={async (newAvatar) => {
+                                setAvatar(newAvatar);
+                                setCardAvatarUrl('');
+                                await db.user_profile.update('current', {
+                                  avatar: newAvatar,
+                                  updatedAt: new Date(),
+                                });
+                              }}
+                            />
+                            <div className="min-w-0 flex-1">
+                              <div className="text-[13px] font-medium text-slate-100">
+                                Profile avatar
+                              </div>
+                              <p className="mt-0.5 mb-2.5 text-xs text-slate-400">
+                                Click the avatar to choose a preset or emoji, or upload a badge photo.
+                              </p>
+                              <div className="flex flex-wrap items-center gap-2">
+                                <label
+                                  htmlFor="profile-card-img-upload"
+                                  className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-white/[0.09] bg-white/[0.04] px-2.5 py-1.5 text-xs font-medium text-slate-200 transition-colors hover:bg-white/[0.08]"
+                                >
+                                  <Upload className="h-3.5 w-3.5 text-slate-400" />
+                                  <span>Upload badge photo</span>
+                                  <input
+                                    id="profile-card-img-upload"
+                                    type="file"
+                                    accept="image/*"
+                                    className="hidden"
+                                    onChange={(e) => {
+                                      const file = e.target.files?.[0];
+                                      if (!file) return;
+                                      const reader = new FileReader();
+                                      reader.onload = (ev) => {
+                                        setCardAvatarUrl(ev.target?.result as string);
+                                      };
+                                      reader.readAsDataURL(file);
+                                    }}
+                                  />
+                                </label>
+                                {cardAvatarUrl && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setCardAvatarUrl('')}
+                                    className="text-xs text-slate-400 transition-colors hover:text-rose-400 cursor-pointer"
+                                  >
+                                    Remove photo
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+
+                          {/* Display Name */}
+                          <div className="px-4 py-3.5">
+                            <label className="mb-1.5 block text-xs font-medium text-slate-300">
+                              Display name
+                            </label>
+                            <div className="flex items-center gap-2">
+                              {isEditingUsername ? (
+                                <>
+                                  <input
+                                    type="text"
+                                    value={tempUsername}
+                                    onChange={(e) => setTempUsername(e.target.value)}
+                                    onKeyDown={async (e) => {
+                                      if (e.key === 'Enter') {
+                                        const trimmed = tempUsername.trim();
+                                        if (trimmed) {
+                                          setUsername(trimmed);
+                                          await db.user_profile.update('current', {
+                                            username: trimmed,
+                                            updatedAt: new Date(),
+                                          });
+                                          setIsEditingUsername(false);
+                                        }
+                                      } else if (e.key === 'Escape') {
+                                        setIsEditingUsername(false);
+                                      }
+                                    }}
+                                    placeholder="Enter display name"
+                                    autoFocus
+                                    className="flex-1 rounded-lg border border-white/15 bg-black/40 px-3 py-1.5 text-[13px] text-white outline-none focus:border-[#00df81]"
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      const t = tempUsername.trim();
+                                      if (t) {
+                                        setUsername(t);
+                                        await db.user_profile.update('current', {
+                                          username: t,
+                                          updatedAt: new Date(),
+                                        });
+                                        setIsEditingUsername(false);
+                                      }
+                                    }}
+                                    className="rounded-lg bg-[#00df81] px-3 py-1.5 text-xs font-semibold text-[#06190e] transition-opacity hover:opacity-90 cursor-pointer"
+                                  >
+                                    Save
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setIsEditingUsername(false)}
+                                    className="rounded-lg border border-white/10 bg-white/[0.04] px-3 py-1.5 text-xs font-medium text-slate-300 hover:bg-white/[0.08] cursor-pointer"
+                                  >
+                                    Cancel
+                                  </button>
+                                </>
+                              ) : (
+                                <>
+                                  <div className="flex-1 rounded-lg border border-white/[0.07] bg-black/30 px-3 py-1.5 text-[13px] text-slate-100">
+                                    {username}
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setTempUsername(username);
+                                      setIsEditingUsername(true);
+                                    }}
+                                    className="rounded-lg border border-white/10 bg-white/[0.04] px-3 py-1.5 text-xs font-medium text-slate-200 transition-colors hover:bg-white/[0.08] cursor-pointer"
+                                  >
+                                    Edit
+                                  </button>
+                                </>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      </section>
+
+                      {/* Badge Details */}
+                      <section>
+                        <h3 className="mb-2.5 text-xs font-medium text-slate-400">
+                          Badge Details
+                        </h3>
+                        <div className="space-y-3.5 rounded-xl border border-white/[0.07] bg-white/[0.015] p-4">
+                          <div>
+                            <label htmlFor="sm-handle" className="mb-1.5 block text-xs font-medium text-slate-300">
+                              Handle
+                            </label>
+                            <div className="flex items-center overflow-hidden rounded-lg border border-white/[0.09] bg-black/40 focus-within:border-[#00df81]">
+                              <span className="border-r border-white/[0.07] px-2.5 py-1.5 font-mono text-xs text-slate-500">
+                                @
+                              </span>
+                              <input
+                                id="sm-handle"
+                                type="text"
+                                value={cardHandle}
+                                placeholder={username.toLowerCase().replace(/\s+/g, '')}
+                                onChange={(e) => {
+                                  const next = e.target.value.replace(/\s+/g, '').toLowerCase();
+                                  setCardHandle(next);
+                                  localStorage.setItem('profile_card_handle', next);
+                                }}
+                                className="flex-1 bg-transparent px-3 py-1.5 text-[13px] text-white outline-none placeholder:text-slate-600"
+                              />
+                            </div>
+                          </div>
+
+                          <div>
+                            <label htmlFor="sm-title" className="mb-1.5 block text-xs font-medium text-slate-300">
+                              Role
+                            </label>
+                            <input
+                              id="sm-title"
+                              type="text"
+                              value={cardTitle}
+                              onChange={(e) => {
+                                setCardTitle(e.target.value);
+                                localStorage.setItem('profile_card_title', e.target.value);
+                              }}
+                              placeholder="e.g. Software Engineer"
+                              className="w-full rounded-lg border border-white/[0.09] bg-black/40 px-3 py-1.5 text-[13px] text-white outline-none placeholder:text-slate-600 focus:border-[#00df81]"
+                            />
+                          </div>
+
+                          <div>
+                            <label htmlFor="sm-tagline" className="mb-1.5 block text-xs font-medium text-slate-300">
+                              Tagline
+                            </label>
+                            <input
+                              id="sm-tagline"
+                              type="text"
+                              value={cardTagline}
+                              onChange={(e) => {
+                                setCardTagline(e.target.value);
+                                localStorage.setItem('profile_card_tagline', e.target.value);
+                              }}
+                              placeholder="e.g. You code it. Now orchestrate."
+                              className="w-full rounded-lg border border-white/[0.09] bg-black/40 px-3 py-1.5 text-[13px] text-white outline-none placeholder:text-slate-600 focus:border-[#00df81]"
+                            />
+                          </div>
+                        </div>
+                      </section>
+
+                      {/* Skills & Tags */}
+                      <section>
+                        <div className="mb-2.5 flex items-center justify-between">
+                          <h3 className="text-xs font-medium text-slate-400">
+                            Skills &amp; Tags
+                          </h3>
+                          <span className="font-mono text-[11px] text-slate-500">
+                            {cardTags.length}/8
+                          </span>
+                        </div>
+                        <div className="space-y-3 rounded-xl border border-white/[0.07] bg-white/[0.015] p-4">
+                          <div className="flex flex-wrap gap-1.5">
+                            {cardTags.map((tag) => (
+                              <span
+                                key={tag}
+                                className="inline-flex items-center gap-1.5 rounded-md border border-white/10 bg-white/[0.05] px-2.5 py-1 text-xs text-slate-200"
+                              >
+                                <span className="text-[#00df81]">#</span>
+                                {tag}
+                                <button
+                                  type="button"
+                                  onClick={() => handleRemoveTag(tag)}
+                                  title={`Remove ${tag}`}
+                                  aria-label={`Remove ${tag}`}
+                                  className="ml-0.5 text-slate-400 transition-colors hover:text-rose-400 cursor-pointer"
+                                >
+                                  <X className="h-3 w-3" />
+                                </button>
+                              </span>
+                            ))}
+                            {cardTags.length === 0 && (
+                              <span className="text-xs text-slate-500">
+                                No tags added yet.
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="flex gap-2">
+                            <input
+                              type="text"
+                              value={newTagInput}
+                              onChange={(e) => setNewTagInput(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  e.preventDefault();
+                                  handleAddTag(newTagInput);
+                                }
+                              }}
+                              placeholder="Add a skill (e.g. Rust, UI/UX)…"
+                              maxLength={20}
+                              className="flex-1 rounded-lg border border-white/[0.09] bg-black/40 px-3 py-1.5 text-xs text-white outline-none placeholder:text-slate-600 focus:border-[#00df81]"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => handleAddTag(newTagInput)}
+                              disabled={!newTagInput.trim() || cardTags.length >= 8}
+                              className="inline-flex items-center gap-1 rounded-lg bg-[#00df81] px-3 py-1.5 text-xs font-semibold text-[#06190e] transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
+                            >
+                              <Plus className="h-3.5 w-3.5" />
+                              Add
+                            </button>
+                          </div>
+
+                          <div className="flex flex-wrap gap-1.5 pt-0.5">
+                            {['React', 'Next.js', 'TypeScript', 'AI/ML', 'Full-stack', 'Python', 'Cybersecurity', 'Rust', 'UI/UX', 'Cloud']
+                              .filter((s) => !cardTags.some((t) => t.toLowerCase() === s.toLowerCase()))
+                              .map((suggestion) => (
+                                <button
+                                  key={suggestion}
+                                  type="button"
+                                  onClick={() => handleAddTag(suggestion)}
+                                  className="rounded-md border border-dashed border-white/15 px-2 py-0.5 text-[11px] text-slate-400 transition-colors hover:border-[#00df81]/50 hover:text-[#00df81] cursor-pointer"
+                                >
+                                  + {suggestion}
+                                </button>
+                              ))}
+                          </div>
+                        </div>
+                      </section>
+
+                      {/* Metadata */}
+                      <section className="flex items-center justify-between rounded-xl border border-white/[0.07] bg-white/[0.015] px-4 py-3 text-xs text-slate-400">
+                        <span>Created {profileDates.created}</span>
+                        <span>Updated {profileDates.updated}</span>
+                      </section>
+                    </div>
+
+                    {/* Right Column: Live 3D Lanyard Preview */}
+                    <div className="flex flex-col lg:sticky lg:top-0">
+                      <div className="mb-2 flex items-center justify-between text-xs text-slate-400">
+                        <span>3D ID Badge</span>
+                      </div>
+                      <div className="relative h-[520px] w-full overflow-hidden rounded-xl border border-white/[0.08] bg-[#070a0f]">
+                        <Lanyard
+                          frontImage={lanyardFrontImage}
+                          backImage={lanyardBackImage}
+                          transparent={true}
+                          position={[0, -1.25, 15.5]}
+                          cardScale={2.75}
+                          lanyardWidth={1.3}
+                        />
+                      </div>
+                    </div>
                   </div>
-                  <div
-                    style={{
-                      marginTop: 10,
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: 6,
-                      fontFamily: 'JetBrains Mono',
-                      fontSize: 11,
-                      color: '#64748b',
-                    }}
-                  >
-                    <span style={{ color: '#00df81' }}>●</span> Click &amp; drag badge to swing physics
-                  </div>
-                </div>
-              </div>
-            </div>
-          )}
-            </motion.div>
-          </AnimatePresence>
+                )}
+              </motion.div>
+            </AnimatePresence>
+          </div>
         </div>
       </motion.div>
     </motion.div>

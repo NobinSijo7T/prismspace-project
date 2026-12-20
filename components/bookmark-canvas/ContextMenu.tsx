@@ -50,70 +50,76 @@ export function ContextMenu({
     return () => document.removeEventListener('mousedown', handleClick);
   }, [state.visible, onClose]);
 
-  if (!state.visible || state.bookmarkId === null) return null;
-
   const id = state.bookmarkId;
 
   const menuItems = [
     {
       icon: ExternalLink,
       label: 'Open Website',
-      action: () => onAction('open', id),
+      action: () => id !== null && onAction('open', id),
       className: 'text-blue-300',
     },
     {
       icon: Pencil,
       label: 'Edit',
-      action: () => onAction('edit', id),
+      action: () => id !== null && onAction('edit', id),
       className: '',
     },
     {
       icon: Files,
       label: 'Duplicate',
-      action: () => onAction('duplicate', id),
+      action: () => id !== null && onAction('duplicate', id),
       className: '',
     },
     {
       icon: Copy,
       label: 'Copy URL',
-      action: () => onAction('copy-url', id),
+      action: () => id !== null && onAction('copy-url', id),
       className: '',
     },
     null, // divider
     {
       icon: Star,
       label: isFavorite ? 'Remove Favorite' : 'Add to Favorites',
-      action: () => onAction('favorite', id),
+      action: () => id !== null && onAction('favorite', id),
       className: isFavorite ? 'text-amber-300' : '',
     },
     {
       icon: Pin,
       label: isPinned ? 'Unpin Card' : 'Pin Card',
-      action: () => onAction('pin', id),
+      action: () => id !== null && onAction('pin', id),
       className: isPinned ? 'text-violet-300' : '',
     },
     null, // divider
     {
       icon: Trash2,
       label: 'Delete',
-      action: () => onAction('delete', id),
+      action: () => id !== null && onAction('delete', id),
       className: 'text-red-400',
     },
   ];
 
   return (
     <AnimatePresence>
-      {state.visible && (
+      {state.visible && id !== null && (
         <motion.div
+          key="bookmark-context-menu"
           ref={menuRef}
-          initial={{ opacity: 0, scale: 0.92, y: -4 }}
+          initial={{ opacity: 0, scale: 0.94, y: -4 }}
           animate={{ opacity: 1, scale: 1, y: 0 }}
-          exit={{ opacity: 0, scale: 0.92, y: -4 }}
-          transition={{ duration: 0.12 }}
+          exit={{
+            opacity: 0,
+            scale: 0.94,
+            y: -4,
+            transition: { duration: 0.11, ease: [0.32, 0, 0.67, 0] },
+          }}
+          transition={{ type: 'spring', stiffness: 480, damping: 32, mass: 0.65 }}
           className="fixed z-[200] min-w-[200px] overflow-hidden rounded-xl border"
           style={{
             left: state.x,
             top: state.y,
+            transformOrigin: 'top left',
+            willChange: 'transform, opacity',
             background: 'rgba(9, 12, 18, 0.95)',
             backdropFilter: 'blur(20px) saturate(1.8)',
             borderColor: 'rgba(255, 255, 255, 0.08)',

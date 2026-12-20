@@ -1,8 +1,8 @@
 # Copyright 2026 Prism AI Labs.
 # SPDX-License-Identifier: Apache-2.0
 """
-Per-user Gmail OAuth store for PrismSpace Hive Bridge.
-- One Google OAuth client (yours), many users (their Gmail).
+Per-user Google Workspace OAuth store for PrismSpace Hive Bridge.
+- One Google OAuth client (yours), many users (their Gmail, Drive, Docs, Sheets, Calendar).
 - Tokens encrypted with FERNET_KEY, persisted in backend/user_tokens.db
 - Handles login URL, code exchange, auto-refresh, status, disconnect.
 """
@@ -19,7 +19,15 @@ from cryptography.fernet import Fernet, InvalidToken
 
 DB_PATH = Path(__file__).resolve().parent / "user_tokens.db"
 
-SCOPES = "openid email https://www.googleapis.com/auth/gmail.modify"
+SCOPES = " ".join([
+    "openid",
+    "email",
+    "https://www.googleapis.com/auth/gmail.modify",
+    "https://www.googleapis.com/auth/drive",
+    "https://www.googleapis.com/auth/documents",
+    "https://www.googleapis.com/auth/spreadsheets",
+    "https://www.googleapis.com/auth/calendar",
+])
 AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 TOKEN_URL = "https://oauth2.googleapis.com/token"
 USERINFO_URL = "https://www.googleapis.com/oauth2/v2/userinfo"

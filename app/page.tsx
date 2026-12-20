@@ -36,17 +36,10 @@ export default function Home() {
     const uid = q.get('gmail_user_id');
     const email = q.get('gmail_email');
     const error = q.get('gmail_error');
-    if (error) {
-      window.dispatchEvent(new CustomEvent('prism:island-event', {
-        detail: { title: 'Gmail connection failed', subtitle: decodeURIComponent(error), icon: '❌', duration: 5000 },
-      }));
-    } else if (uid) {
+    if (uid) {
       localStorage.setItem('prism_gmail_user_id', uid);
       if (email) {
         localStorage.setItem('prism_gmail_email', email);
-        window.dispatchEvent(new CustomEvent('prism:island-event', {
-          detail: { title: 'Gmail connected', subtitle: `Connected as ${decodeURIComponent(email)}`, icon: '✅', duration: 3500 },
-        }));
       }
     }
     if (error || uid) window.history.replaceState({}, '', window.location.pathname);
@@ -78,17 +71,7 @@ RAM Usage: ${ramInfo}
 Timezone: ${Intl.DateTimeFormat().resolvedOptions().timeZone}
       `.trim();
       
-      navigator.clipboard.writeText(stats).then(() => {
-        // Use the island notification instead of a blocking alert()
-        window.dispatchEvent(new CustomEvent('prism:island-event', {
-          detail: {
-            title: 'System info copied',
-            subtitle: 'Stats saved to clipboard',
-            icon: '📋',
-            duration: 2500,
-          },
-        }));
-      });
+      navigator.clipboard.writeText(stats);
       return;
     }
 

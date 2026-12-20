@@ -17,17 +17,38 @@ import * as THREE from 'three';
 
 extend({ MeshLineGeometry, MeshLineMaterial });
 
-// 1x1 transparent pixel — lets useTexture be called unconditionally when a
-// front/back image isn't supplied.
-const BLANK_PIXEL =
-  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
-
 // The card model's front face is UV-mapped to the LEFT half of the texture
 // atlas and the back face to the RIGHT half (measured from card.glb). Each
 // custom image is composited into its own half so the two faces render
 // independently, aspect-preserving (no stretching).
 const FRONT_UV_RECT = { x: 0, y: 0, w: 0.5, h: 0.755 };
 const BACK_UV_RECT = { x: 0.5, y: 0, w: 0.5, h: 0.757 };
+
+function useLoadedImage(src) {
+  const [img, setImg] = useState(null);
+
+  useEffect(() => {
+    if (!src || typeof window === 'undefined') {
+      setImg(null);
+      return;
+    }
+    let cancelled = false;
+    const el = new window.Image();
+    el.crossOrigin = 'anonymous';
+    el.onload = () => {
+      if (!cancelled) setImg(el);
+    };
+    el.onerror = () => {
+      if (!cancelled) setImg(null);
+    };
+    el.src = src;
+    return () => {
+      cancelled = true;
+    };
+  }, [src]);
+
+  return img;
+}
 
 /**
  * @param {{
@@ -71,7 +92,7 @@ export default function Lanyard({
         zIndex: 0,
         width: '100%',
         height: '100%',
-        minHeight: 560,
+        minHeight: '100%',
         display: 'flex',
         justifyContent: 'center',
         alignItems: 'center',
@@ -159,16 +180,14 @@ function Band({
   const segmentProps = { type: 'dynamic', canSleep: true, colliders: false, angularDamping: 4, linearDamping: 4 };
   const { nodes, materials } = useGLTF(cardGLB);
   const texture = useTexture(lanyardImage || lanyard);
-  // useTexture must be called unconditionally; use a blank pixel when an image
-  // isn't supplied for a given face, then skip compositing it below.
-  const frontTex = useTexture(frontImage || BLANK_PIXEL);
-  const backTex = useTexture(backImage || BLANK_PIXEL);
+  const frontImg = useLoadedImage(frontImage);
+  const backImg = useLoadedImage(backImage);
 
   // Composite the front/back images into the card's texture atlas (front = left
   // half, back = right half). Each image is drawn aspect-preserving (no stretch).
   const cardMap = useMemo(() => {
     const baseMap = materials.base.map;
-    if (!frontImage && !backImage) return baseMap;
+    if (!frontImg && !backImg) return baseMap;
 
     const baseImg = baseMap.image;
     const W = baseImg.width;
@@ -200,8 +219,8 @@ function Band({
       ctx.restore();
     };
 
-    if (frontImage && frontTex.image) drawFitted(frontTex.image, FRONT_UV_RECT);
-    if (backImage && backTex.image) drawFitted(backTex.image, BACK_UV_RECT);
+    if (frontImg) drawFitted(frontImg, FRONT_UV_RECT);
+    if (backImg) drawFitted(backImg, BACK_UV_RECT);
 
     const composite = new THREE.CanvasTexture(canvas);
     composite.colorSpace = THREE.SRGBColorSpace;
@@ -209,7 +228,15 @@ function Band({
     composite.anisotropy = 16;
     composite.needsUpdate = true;
     return composite;
-  }, [frontImage, backImage, imageFit, frontTex, backTex, materials.base.map]);
+  }, [imageFit, frontImg, backImg, materials.base.map]);
+
+  useEffect(() => {
+    return () => {
+      if (cardMap && cardMap !== materials.base.map) {
+        cardMap.dispose();
+      }
+    };
+  }, [cardMap, materials.base.map]);
   const [curve] = useState(
     () =>
       new THREE.CatmullRomCurve3([new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3(), new THREE.Vector3()])
@@ -293,10 +320,10 @@ function Band({
               <meshPhysicalMaterial
                 map={cardMap}
                 map-anisotropy={16}
-                clearcoat={isMobile ? 0 : 1}
-                clearcoatRoughness={0.15}
-                roughness={0.9}
-                metalness={0.8}
+                clearcoat={isMobile ? 0.35 : 0.9}
+                clearcoatRoughness={0.14}
+                roughness={0.42}
+                metalness={0.14}
               />
             </mesh>
             <mesh geometry={nodes.clip.geometry} material={materials.metal} material-roughness={0.3} />

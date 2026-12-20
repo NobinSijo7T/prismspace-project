@@ -79,16 +79,6 @@ export function Toolbar({
 
   return (
     <>
-      <style jsx global>{`
-        [data-dynamic-island="true"],
-        #dynamic-island-root {
-          display: none !important;
-          opacity: 0 !important;
-          visibility: hidden !important;
-          pointer-events: none !important;
-        }
-      `}</style>
-
       <div
         className="fixed top-3 sm:top-4 left-1/2 -translate-x-1/2 w-[calc(100%-1.5rem)] sm:w-[calc(100%-3rem)] max-w-7xl z-[100] h-14 flex items-center gap-2 px-3 sm:px-4 rounded-2xl border transition-all duration-300"
         style={{

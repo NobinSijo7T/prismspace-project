@@ -136,30 +136,36 @@ export function BookmarkModal({
   return (
     <AnimatePresence>
       {isOpen && (
-        <>
-          {/* Backdrop + centering wrapper */}
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.2 }}
-            className="fixed inset-0 z-[150] bg-black/60 backdrop-blur-sm flex items-center justify-center px-4"
-            onClick={onClose}
-          >
-
+        <motion.div
+          key="bookmark-modal-backdrop"
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.18 }}
+          className="fixed inset-0 z-[150] bg-black/60 backdrop-blur-sm flex items-center justify-center px-4"
+          style={{ willChange: 'opacity' }}
+          onClick={onClose}
+        >
           {/* Modal */}
           <motion.div
-            initial={{ opacity: 0, scale: 0.92, y: 20 }}
+            key="bookmark-modal-dialog"
+            initial={{ opacity: 0, scale: 0.94, y: 16 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.92, y: 20 }}
-            transition={{ type: 'spring', stiffness: 400, damping: 30 }}
-            className="relative z-[160] w-full max-w-lg rounded-2xl border overflow-hidden"
+            exit={{
+              opacity: 0,
+              scale: 0.96,
+              y: 10,
+              transition: { duration: 0.14, ease: [0.32, 0, 0.67, 0] },
+            }}
+            transition={{ type: 'spring', stiffness: 380, damping: 26, mass: 0.8 }}
             style={{
               background: 'rgba(9, 12, 18, 0.95)',
               backdropFilter: 'blur(20px) saturate(1.8)',
               borderColor: 'rgba(255, 255, 255, 0.08)',
               boxShadow: '0 24px 80px rgba(0, 0, 0, 0.7), 0 4px 16px rgba(0, 0, 0, 0.4)',
+              willChange: 'transform, opacity',
             }}
+            className="relative z-[160] w-full max-w-lg rounded-2xl border overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
             {/* Header */}
@@ -464,8 +470,7 @@ export function BookmarkModal({
               </div>
             </form>
           </motion.div>
-          </motion.div>
-        </>
+        </motion.div>
       )}
     </AnimatePresence>
   );

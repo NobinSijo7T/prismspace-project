@@ -445,21 +445,23 @@ export function ColorGenerator({ onClose }: ColorGeneratorProps) {
             return (
               <button
                 key={m.id}
+                type="button"
                 onClick={() => setMode(m.id)}
-                className={`flex-1 min-w-[85px] py-1.5 px-2.5 rounded-lg text-xs font-mono font-bold tracking-wider uppercase transition-all duration-200 relative ${
+                className={`flex-1 min-w-[85px] py-1.5 px-2.5 rounded-lg text-xs font-mono font-bold tracking-wider uppercase transition-colors duration-150 relative cursor-pointer active:scale-[0.97] ${
                   isActive
-                    ? 'bg-black text-[#00df81] border border-[#00df81]'
+                    ? 'text-[#00df81]'
                     : 'text-slate-400 hover:text-white hover:bg-white/[0.04]'
                 }`}
-                style={
-                  isActive
-                    ? {
-                        boxShadow: '0 0 14px rgba(0, 223, 129, 0.25)',
-                      }
-                    : undefined
-                }
               >
-                {m.label}
+                {isActive && (
+                  <motion.span
+                    layoutId="color-harmony-active-pill"
+                    transition={{ type: 'spring', stiffness: 460, damping: 32 }}
+                    className="pointer-events-none absolute inset-0 rounded-lg bg-black border border-[#00df81]"
+                    style={{ boxShadow: '0 0 14px rgba(0, 223, 129, 0.25)' }}
+                  />
+                )}
+                <span className="relative z-10">{m.label}</span>
               </button>
             );
           })}
@@ -583,10 +585,11 @@ export function ColorGenerator({ onClose }: ColorGeneratorProps) {
                 {/* Right Action: Copy Button */}
                 <div className="flex items-center justify-end sm:justify-center">
                   <button
+                    type="button"
                     onClick={() => copyToClipboard(item.hex, item.role, `card-${index}`)}
-                    className={`flex items-center gap-1.5 px-3.5 py-2 rounded-lg font-mono text-xs font-bold tracking-wider transition-all duration-200 ${
+                    className={`flex items-center gap-1.5 px-3.5 py-2 rounded-lg font-mono text-xs font-bold tracking-wider transition-[transform,background-color,border-color,color,box-shadow] duration-150 ease-out active:scale-[0.97] cursor-pointer ${
                       isCopied
-                        ? 'bg-[#00df81] text-black shadow-[0_0_16px_rgba(0,223,129,0.5)] scale-105'
+                        ? 'bg-[#00df81] text-black shadow-[0_0_16px_rgba(0,223,129,0.5)] scale-[1.03]'
                         : 'bg-black border border-white/15 text-slate-200 hover:text-white hover:border-[#00df81]/50 hover:bg-[#00df81]/10'
                     }`}
                   >

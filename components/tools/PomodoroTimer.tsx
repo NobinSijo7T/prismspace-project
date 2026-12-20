@@ -38,7 +38,6 @@ export function PomodoroTimer({ onClose }: PomodoroTimerProps) {
   const [showSettings, setShowSettings] = useState(false);
   const [draftMinutes, setDraftMinutes] = useState(25);
   const inputRef = useRef<HTMLInputElement>(null);
-  const completionNotifiedRef = useRef(false);
   const hasInitializedRef = useRef(false);
   const endsAtRef = useRef<number | null>(savedTimer?.isRunning ? savedTimer.endsAt : null);
 
@@ -79,32 +78,7 @@ export function PomodoroTimer({ onClose }: PomodoroTimerProps) {
       endsAt: endsAtRef.current,
     };
     savePomodoroState(state);
-    window.dispatchEvent(
-      new CustomEvent('prism:pomodoro-state', {
-        detail: { active, remainingSeconds: count, endsAt: endsAtRef.current },
-      }),
-    );
   }, [count, isPaused, modeId, totalSeconds]);
-
-  useEffect(() => {
-    if (!isPaused) {
-      completionNotifiedRef.current = false;
-      return;
-    }
-
-    if (count !== 0 || completionNotifiedRef.current) return;
-
-    completionNotifiedRef.current = true;
-    window.dispatchEvent(
-      new CustomEvent('prism:island-event', {
-        detail: {
-          title: 'Focus session complete',
-          subtitle: 'Pomodoro timer finished',
-          duration: 4000,
-        },
-      }),
-    );
-  }, [count, isPaused]);
 
 
   const handleReset = () => {

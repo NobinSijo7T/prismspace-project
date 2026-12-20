@@ -84,13 +84,21 @@ except ImportError:
             "semantic_model": {"backend": "fallback", "index_vectors": 0},
         }
 
-# Per-user Gmail OAuth (multi-user MCP)
+# Per-user Gmail / Google Workspace OAuth (multi-user MCP)
 try:
     import google_oauth as _gmail_oauth
     _GMAIL_OAUTH_AVAILABLE = True
 except ImportError:
     _GMAIL_OAUTH_AVAILABLE = False
     _gmail_oauth = None  # type: ignore
+
+# Per-user GitHub OAuth (multi-user MCP)
+try:
+    import github_oauth as _github_oauth
+    _GITHUB_OAUTH_AVAILABLE = True
+except ImportError:
+    _GITHUB_OAUTH_AVAILABLE = False
+    _github_oauth = None  # type: ignore
 
 # ---------------------------------------------------------------------------
 # App setup
@@ -244,7 +252,8 @@ class CreateAgentRequest(BaseModel):
     max_agents: int = 3
     human_in_loop: bool = True
     chat_history: list[ChatContextMessage] = Field(default_factory=list)
-    user_id: Optional[str] = None  # per-user Gmail MCP owner (Google sub)
+    user_id: Optional[str] = None  # per-user Google Workspace MCP owner (Google sub)
+    github_user_id: Optional[str] = None  # per-user GitHub MCP owner (GitHub id)
     worker_models: list[dict[str, str]] = Field(default_factory=list)
 
 
@@ -661,14 +670,33 @@ def _build_system_prompt(worker_role: Optional[str] = None) -> str:
     except (FileNotFoundError, json.JSONDecodeError):
         pass  # No MCP config found, use base prompt
 
-    # Per-user Gmail MCP is always available via OAuth (not mcp_servers.json)
+    # Per-user Google Workspace MCP is always available via OAuth (not mcp_servers.json)
     base += (
-        "\n## Gmail MCP (per-user OAuth, LIVE)\n"
-        "The user has connected their own Google account via OAuth. Use these tools when asked about email:\n"
-        '- `gmail_list_messages(query, max_results)` — e.g. {"tool":"gmail_list_messages","arguments":{"query":"is:unread","max_results":5}}; returns readable lines "[N] <subject>" each with From:, Date:, Snippet: and id=<message_id>\n'
-        '- `gmail_get_message(message_id, format)` — returns readable headers + text body; pass the `id=` value returned by gmail_list_messages as `message_id`\n'
+        "\n## Google Workspace MCP (per-user OAuth, LIVE)\n"
+        "The user has connected their Google account via a shared OAuth token covering Gmail, Drive, Docs, Sheets, and Calendar.\n"
+        "**Gmail:**\n"
+        '- `gmail_list_messages(query, max_results)` — returns "[N] <subject>" lines with From:, Date:, Snippet: and id=<message_id>\n'
+        '- `gmail_get_message(message_id, format)` — returns headers + body; pass id= from gmail_list_messages\n'
         '- `gmail_list_labels()` — list INBOX/SENT/etc.\n'
-        '- `send_email(to, subject, body)` — sends a real email via the user\'s Gmail; use for send requests\n'
+        '- `send_email(to, subject, body)` — sends an email via the user\'s Gmail\n'
+        "**Google Drive:**\n"
+        '- `gdrive_search(query, max_results?)` — search Drive files (uses Drive v3 query syntax or filename substring)\n'
+        '- `gdrive_list(folder_id?, max_results?)` — list files inside a folder (defaults to root/recent)\n'
+        '- `gdrive_read(file_id, mime_type?)` — read text file or export Google Doc (text/plain) / Sheet (text/csv)\n'
+        '- `gdrive_create(name, content, mime_type?)` — create a text/markdown file in Drive\n'
+        "**Google Docs:**\n"
+        '- `gdocs_read(document_id)` — extract plain text from a Google Doc\n'
+        '- `gdocs_create(title, content?)` — create a new Google Doc and optionally insert body text\n'
+        '- `gdocs_append(document_id, text)` — append text to an existing Google Doc\n'
+        "**Google Sheets:**\n"
+        '- `gsheets_read(spreadsheet_id, range?)` — read cell values (default range "Sheet1!A1:Z100")\n'
+        '- `gsheets_write(spreadsheet_id, range, values)` — overwrite cell range with a 2D array of values\n'
+        '- `gsheets_append(spreadsheet_id, range, values)` — append rows (2D array) to a sheet\n'
+        '- `gsheets_create(title)` — create a new Google Spreadsheet\n'
+        "**Google Calendar:**\n"
+        '- `gcal_list_events(max_results?, time_min?, time_max?, query?)` — list upcoming events on primary calendar\n'
+        '- `gcal_create_event(summary, start, end, description?, location?, attendees?)` — create an event (RFC3339 start/end)\n'
+        '- `gcal_delete_event(event_id)` — delete an event from primary calendar\n'
         "Emit exactly one JSON tool call then STOP.\n\n"
     )
 
@@ -717,14 +745,103 @@ async def _call_groq(
     if objective:
         final_messages.append({"role": "user", "content": objective})
     
-    response = await client.chat.completions.create(
-        model=model,
-        messages=final_messages,
-        temperature=0.7,
-        max_tokens=4096,
-        stop=["```\n\n", "```\n", "\n\n\n"],  # Stop after tool call code blocks
-    )
-    return response.choices[0].message.content or "(No response generated)"
+    # Remap decommissioned Groq model IDs so saved runs and stale selections still succeed
+    deprecated_groq_map = {
+        "llama-3.3-70b-versatile": "openai/gpt-oss-120b",
+        "llama3-70b-8192": "openai/gpt-oss-120b",
+        "llama-3.1-70b-versatile": "openai/gpt-oss-120b",
+        "mixtral-8x7b-32768": "openai/gpt-oss-120b",
+        "deepseek-r1-distill-llama-70b": "openai/gpt-oss-120b",
+        "llama3-8b-8192": "openai/gpt-oss-20b",
+        "llama-3.1-8b-instant": "openai/gpt-oss-20b",
+        "gemma2-9b-it": "openai/gpt-oss-20b",
+    }
+    resolved_model = deprecated_groq_map.get(model, model)
+
+    # Tell Harmony/tool-tuned models (e.g. gpt-oss) not to invoke native OpenAI function calls
+    groq_messages = list(final_messages)
+    if groq_messages and groq_messages[0].get("role") == "system":
+        groq_messages[0] = {
+            "role": "system",
+            "content": (
+                groq_messages[0]["content"]
+                + "\n\nIMPORTANT: Do NOT use native function/tool calling channels. "
+                "Output tool calls ONLY as plain-text fenced ```json blocks with {\"tool\": ..., \"arguments\": {...}}."
+            ),
+        }
+
+    def _extract_failed_gen_tool_call(err: Exception) -> Optional[str]:
+        failed_gen: Optional[str] = None
+        body = getattr(err, "body", None)
+        if isinstance(body, dict):
+            err_obj = body.get("error") if isinstance(body.get("error"), dict) else body
+            if isinstance(err_obj, dict) and err_obj.get("failed_generation"):
+                failed_gen = str(err_obj["failed_generation"]).strip()
+        if not failed_gen:
+            m = re.search(r"'failed_generation'\s*:\s*'([\s\S]*?)'\s*\}", str(err))
+            if m:
+                failed_gen = m.group(1).strip()
+        if not failed_gen:
+            return None
+        try:
+            parsed = json.loads(failed_gen)
+        except json.JSONDecodeError:
+            return None
+        if not isinstance(parsed, dict):
+            return None
+        args_obj = parsed.get("arguments")
+        if isinstance(args_obj, str):
+            try:
+                args_obj = json.loads(args_obj)
+            except json.JSONDecodeError:
+                args_obj = {}
+        if isinstance(args_obj, dict) and "tool" in args_obj:
+            return f"```json\n{json.dumps(args_obj)}\n```"
+        name = str(parsed.get("name", "")).strip()
+        if name:
+            clean_name = name.split(".")[-1] if "." in name else name
+            if clean_name == "run" and isinstance(args_obj, dict) and "tool" in args_obj:
+                return f"```json\n{json.dumps(args_obj)}\n```"
+            return f"```json\n{json.dumps({'tool': clean_name, 'arguments': args_obj if isinstance(args_obj, dict) else {}})}\n```"
+        return None
+
+    async def _run_groq(target_model: str) -> str:
+        try:
+            response = await client.chat.completions.create(
+                model=target_model,
+                messages=groq_messages,
+                temperature=0.7,
+                max_tokens=4096,
+                stop=["```\n\n", "```\n", "\n\n\n"],  # Stop after tool call code blocks
+            )
+            return response.choices[0].message.content or "(No response generated)"
+        except Exception as exc:
+            err_str = str(exc)
+            if "tool_use_failed" in err_str or "Tool choice is none" in err_str:
+                recovered = _extract_failed_gen_tool_call(exc)
+                if recovered:
+                    return recovered
+                retry_messages = list(groq_messages) + [{
+                    "role": "user",
+                    "content": "Respond in plain text only. Never invoke native tool calling — write JSON inside plain ```json text blocks.",
+                }]
+                response = await client.chat.completions.create(
+                    model=target_model,
+                    messages=retry_messages,
+                    temperature=0.3,
+                    max_tokens=4096,
+                    stop=["```\n\n", "```\n", "\n\n\n"],
+                )
+                return response.choices[0].message.content or "(No response generated)"
+            raise
+
+    try:
+        return await _run_groq(resolved_model)
+    except Exception as exc:
+        err_str = str(exc)
+        if ("model_decommissioned" in err_str or "model_not_found" in err_str) and resolved_model != "openai/gpt-oss-120b":
+            return await _run_groq("openai/gpt-oss-120b")
+        raise
 
 
 async def _call_openai(
@@ -1804,12 +1921,19 @@ def _exec_figma(tool: str, args: dict) -> str:
         return f"Figma request failed: {exc}"
 
 
-def _exec_github(tool: str, args: dict) -> str:
-    """Execute GitHub MCP tools via GitHub REST API if GITHUB_PERSONAL_ACCESS_TOKEN is present."""
+def _exec_github(tool: str, args: dict, github_user_id: Optional[str] = None) -> str:
+    """Execute GitHub MCP tools using per-user GitHub OAuth token (or env PAT fallback)."""
     import httpx as _httpx
+    oauth_token: Optional[str] = None
+    if _GITHUB_OAUTH_AVAILABLE and github_user_id:
+        try:
+            oauth_token = _github_oauth.get_valid_access_token(github_user_id)  # type: ignore
+        except Exception as exc:
+            return f"GitHub auth error for user {github_user_id}: {exc}"
     tools_env = _load_tools_env()
     token = (
-        tools_env.get("GITHUB_PERSONAL_ACCESS_TOKEN")
+        oauth_token
+        or tools_env.get("GITHUB_PERSONAL_ACCESS_TOKEN")
         or os.environ.get("GITHUB_PERSONAL_ACCESS_TOKEN")
         or tools_env.get("GITHUB_TOKEN")
         or os.environ.get("GITHUB_TOKEN")
@@ -1865,38 +1989,344 @@ def _exec_github(tool: str, args: dict) -> str:
         return f"GitHub request failed: {exc}"
 
 
-def _exec_google_drive(tool: str, args: dict) -> str:
-    """Execute Google Drive MCP operations."""
+def _get_google_oauth_token(user_id: Optional[str] = None) -> tuple[Optional[str], Optional[str]]:
+    """Return (access_token, error_message) for the calling user's shared Google OAuth session."""
+    if _GMAIL_OAUTH_AVAILABLE and user_id:
+        try:
+            tok = _gmail_oauth.get_valid_access_token(user_id)  # type: ignore
+            if tok:
+                return tok, None
+        except Exception as exc:
+            return None, f"Google OAuth error for user {user_id}: {exc}"
+    env_tok = os.environ.get("GOOGLE_ACCESS_TOKEN", "").strip()
+    if env_tok:
+        return env_tok, None
+    return None, None
+
+
+def _google_api_err(service: str, r) -> str:
+    if r.status_code == 401:
+        return f"{service} token expired or invalid. Reconnect Google Workspace in Swarm Settings."
+    if r.status_code == 403:
+        return (
+            f"{service} permission denied (403). Make sure the {service} API is enabled in Google Cloud, "
+            f"its scope is added in Data access, and reconnect Google Workspace. Details: {r.text[:250]}"
+        )
+    return f"{service} API error ({r.status_code}): {r.text[:300]}"
+
+
+def _exec_google_drive(tool: str, args: dict, user_id: Optional[str] = None) -> str:
+    """Execute Google Drive MCP operations using shared per-user OAuth token (or env fallback)."""
     import httpx as _httpx
+    import json as _json
+
+    oauth_token, oauth_err = _get_google_oauth_token(user_id)
+    if oauth_err:
+        return oauth_err
+
     tools_env = _load_tools_env()
     token = (
-        tools_env.get("GOOGLE_DRIVE_CREDENTIALS")
+        oauth_token
+        or tools_env.get("GOOGLE_DRIVE_CREDENTIALS")
         or os.environ.get("GOOGLE_DRIVE_CREDENTIALS")
         or tools_env.get("GDRIVE_API_KEY")
         or os.environ.get("GDRIVE_API_KEY")
-        or os.environ.get("GOOGLE_ACCESS_TOKEN")
     )
     if not token:
         return (
-            "Google Drive credentials not configured. Please save GOOGLE_DRIVE_CREDENTIALS or "
-            "GDRIVE_API_KEY in Swarm Settings > MCP Tokens panel."
+            "Google Drive not connected. Click 'Connect' under Google Workspace in Agent Swarm "
+            "(or save GOOGLE_DRIVE_CREDENTIALS / GDRIVE_API_KEY in Swarm Settings > MCP Tokens)."
         )
 
-    query = args.get("query", "")
+    is_api_key = str(token).startswith("AIza")
+    headers = {} if is_api_key else {"Authorization": f"Bearer {token}"}
+    base = "https://www.googleapis.com/drive/v3/files"
+
     try:
-        headers = {"Authorization": f"Bearer {token}"} if not str(token).startswith("AIza") else {}
-        params = {"q": query or "trashed = false", "pageSize": 10, "fields": "files(id, name, mimeType, webViewLink)"}
-        if str(token).startswith("AIza"):
+        if tool in ("gdrive_read", "read_doc"):
+            file_id = str(args.get("file_id", "")).strip()
+            if not file_id:
+                return "gdrive_read requires file_id"
+            meta_params: dict = {"fields": "id,name,mimeType,webViewLink"}
+            if is_api_key:
+                meta_params["key"] = token
+            mr = _httpx.get(f"{base}/{file_id}", headers=headers, params=meta_params, timeout=20.0)
+            if mr.status_code != 200:
+                return _google_api_err("Google Drive", mr)
+            meta = mr.json()
+            mime = meta.get("mimeType", "")
+            export_mime = args.get("mime_type") or (
+                "text/plain" if mime == "application/vnd.google-apps.document"
+                else "text/csv" if mime == "application/vnd.google-apps.spreadsheet"
+                else "text/plain" if mime == "application/vnd.google-apps.presentation"
+                else None
+            )
+            if export_mime:
+                ep: dict = {"mimeType": export_mime}
+                if is_api_key:
+                    ep["key"] = token
+                cr = _httpx.get(f"{base}/{file_id}/export", headers=headers, params=ep, timeout=20.0)
+            else:
+                cp: dict = {"alt": "media"}
+                if is_api_key:
+                    cp["key"] = token
+                cr = _httpx.get(f"{base}/{file_id}", headers=headers, params=cp, timeout=20.0)
+            if cr.status_code != 200:
+                return _google_api_err("Google Drive", cr)
+            return f"File: {meta.get('name')} ({mime})\n\n{cr.text[:6000]}"
+
+        if tool in ("gdrive_create", "create_drive_file"):
+            if is_api_key:
+                return "Creating Drive files requires Google OAuth (not a read-only API key)."
+            name = str(args.get("name", "Untitled.txt")).strip()
+            content = str(args.get("content", ""))
+            mime_type = str(args.get("mime_type", "text/plain"))
+            boundary = "prismspace_drive_boundary"
+            metadata: dict = {"name": name, "mimeType": mime_type}
+            if args.get("folder_id"):
+                metadata["parents"] = [str(args["folder_id"])]
+            body = (
+                f"--{boundary}\r\n"
+                "Content-Type: application/json; charset=UTF-8\r\n\r\n"
+                f"{_json.dumps(metadata)}\r\n"
+                f"--{boundary}\r\n"
+                f"Content-Type: {mime_type}; charset=UTF-8\r\n\r\n"
+                f"{content}\r\n"
+                f"--{boundary}--"
+            ).encode("utf-8")
+            up_headers = {
+                "Authorization": f"Bearer {token}",
+                "Content-Type": f"multipart/related; boundary={boundary}",
+            }
+            r = _httpx.post(
+                "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,mimeType,webViewLink",
+                headers=up_headers,
+                content=body,
+                timeout=30.0,
+            )
+            return r.text[:2000] if r.status_code in (200, 201) else _google_api_err("Google Drive", r)
+
+        # gdrive_search / gdrive_list
+        if tool == "gdrive_list":
+            folder_id = str(args.get("folder_id", "")).strip()
+            query = f"'{folder_id}' in parents and trashed = false" if folder_id else "trashed = false"
+        else:
+            raw_q = str(args.get("query", "")).strip()
+            if not raw_q:
+                query = "trashed = false"
+            elif any(op in raw_q for op in ("contains", "=", " in ", "trashed")):
+                query = raw_q
+            else:
+                escaped = raw_q.replace("'", "\\'")
+                query = f"name contains '{escaped}' and trashed = false"
+
+        page_size = max(1, min(50, int(args.get("max_results", 10))))
+        params: dict = {
+            "q": query,
+            "pageSize": page_size,
+            "fields": "files(id, name, mimeType, webViewLink, modifiedTime)",
+            "orderBy": "modifiedTime desc",
+        }
+        if is_api_key:
             params["key"] = token
-        r = _httpx.get(
-            "https://www.googleapis.com/drive/v3/files",
-            headers=headers,
-            params=params,
-            timeout=20.0,
-        )
-        return r.text[:5000] if r.status_code == 200 else f"Google Drive API error ({r.status_code}): {r.text[:300]}"
+        r = _httpx.get(base, headers=headers, params=params, timeout=20.0)
+        return r.text[:5000] if r.status_code == 200 else _google_api_err("Google Drive", r)
     except Exception as exc:
         return f"Google Drive request failed: {exc}"
+
+
+def _exec_google_docs(tool: str, args: dict, user_id: Optional[str] = None) -> str:
+    """Execute Google Docs MCP operations using the shared per-user OAuth token."""
+    import httpx as _httpx
+
+    token, oauth_err = _get_google_oauth_token(user_id)
+    if oauth_err:
+        return oauth_err
+    if not token:
+        return "Google Docs not connected. Click 'Connect' under Google Workspace in Agent Swarm first."
+
+    hdr = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+    base = "https://docs.googleapis.com/v1/documents"
+
+    try:
+        if tool in ("gdocs_create", "docs_create"):
+            title = str(args.get("title", "Untitled Document")).strip()
+            cr = _httpx.post(base, headers=hdr, json={"title": title}, timeout=20.0)
+            if cr.status_code not in (200, 201):
+                return _google_api_err("Google Docs", cr)
+            doc = cr.json()
+            doc_id = doc.get("documentId", "")
+            content = str(args.get("content", ""))
+            if content and doc_id:
+                ur = _httpx.post(
+                    f"{base}/{doc_id}:batchUpdate",
+                    headers=hdr,
+                    json={"requests": [{"insertText": {"location": {"index": 1}, "text": content}}]},
+                    timeout=20.0,
+                )
+                if ur.status_code != 200:
+                    return _google_api_err("Google Docs", ur)
+            return f"Created Google Doc '{title}' (documentId={doc_id}, url=https://docs.google.com/document/d/{doc_id}/edit)"
+
+        doc_id = str(args.get("document_id") or args.get("file_id") or "").strip()
+        if not doc_id:
+            return f"{tool} requires document_id"
+
+        if tool in ("gdocs_append", "docs_append"):
+            text = str(args.get("text") or args.get("content") or "")
+            if not text:
+                return "gdocs_append requires text"
+            dr = _httpx.get(f"{base}/{doc_id}", headers=hdr, timeout=20.0)
+            if dr.status_code != 200:
+                return _google_api_err("Google Docs", dr)
+            body_content = dr.json().get("body", {}).get("content", [])
+            end_index = max(1, (body_content[-1].get("endIndex", 2) - 1) if body_content else 1)
+            ur = _httpx.post(
+                f"{base}/{doc_id}:batchUpdate",
+                headers=hdr,
+                json={"requests": [{"insertText": {"location": {"index": end_index}, "text": text}}]},
+                timeout=20.0,
+            )
+            if ur.status_code != 200:
+                return _google_api_err("Google Docs", ur)
+            return f"Appended {len(text)} chars to Google Doc {doc_id}"
+
+        # gdocs_read
+        dr = _httpx.get(f"{base}/{doc_id}", headers=hdr, timeout=20.0)
+        if dr.status_code != 200:
+            return _google_api_err("Google Docs", dr)
+        doc = dr.json()
+        chunks: list[str] = []
+        for elem in doc.get("body", {}).get("content", []):
+            para = elem.get("paragraph")
+            if not para:
+                continue
+            line = "".join(pe.get("textRun", {}).get("content", "") for pe in para.get("elements", []))
+            if line:
+                chunks.append(line)
+        return f"Title: {doc.get('title', '')}\n\n{''.join(chunks)[:6000]}"
+    except Exception as exc:
+        return f"Google Docs request failed: {exc}"
+
+
+def _exec_google_sheets(tool: str, args: dict, user_id: Optional[str] = None) -> str:
+    """Execute Google Sheets MCP operations using the shared per-user OAuth token."""
+    import httpx as _httpx
+    import urllib.parse as _up
+
+    token, oauth_err = _get_google_oauth_token(user_id)
+    if oauth_err:
+        return oauth_err
+    if not token:
+        return "Google Sheets not connected. Click 'Connect' under Google Workspace in Agent Swarm first."
+
+    hdr = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+    base = "https://sheets.googleapis.com/v4/spreadsheets"
+
+    try:
+        if tool in ("gsheets_create", "sheets_create"):
+            title = str(args.get("title", "Untitled Spreadsheet")).strip()
+            r = _httpx.post(base, headers=hdr, json={"properties": {"title": title}}, timeout=20.0)
+            if r.status_code not in (200, 201):
+                return _google_api_err("Google Sheets", r)
+            data = r.json()
+            sid = data.get("spreadsheetId", "")
+            return f"Created Google Sheet '{title}' (spreadsheetId={sid}, url={data.get('spreadsheetUrl', '')})"
+
+        sid = str(args.get("spreadsheet_id") or args.get("file_id") or "").strip()
+        if not sid:
+            return f"{tool} requires spreadsheet_id"
+        cell_range = _up.quote(str(args.get("range", "Sheet1!A1:Z100")), safe="!:")
+
+        if tool in ("gsheets_write", "sheets_write"):
+            values = args.get("values", [])
+            r = _httpx.put(
+                f"{base}/{sid}/values/{cell_range}",
+                headers=hdr,
+                params={"valueInputOption": "USER_ENTERED"},
+                json={"values": values},
+                timeout=20.0,
+            )
+            return r.text[:2000] if r.status_code == 200 else _google_api_err("Google Sheets", r)
+
+        if tool in ("gsheets_append", "sheets_append"):
+            values = args.get("values", [])
+            r = _httpx.post(
+                f"{base}/{sid}/values/{cell_range}:append",
+                headers=hdr,
+                params={"valueInputOption": "USER_ENTERED"},
+                json={"values": values},
+                timeout=20.0,
+            )
+            return r.text[:2000] if r.status_code == 200 else _google_api_err("Google Sheets", r)
+
+        # gsheets_read
+        r = _httpx.get(f"{base}/{sid}/values/{cell_range}", headers=hdr, timeout=20.0)
+        return r.text[:6000] if r.status_code == 200 else _google_api_err("Google Sheets", r)
+    except Exception as exc:
+        return f"Google Sheets request failed: {exc}"
+
+
+def _exec_google_calendar(tool: str, args: dict, user_id: Optional[str] = None) -> str:
+    """Execute Google Calendar MCP operations using the shared per-user OAuth token."""
+    import httpx as _httpx
+    from datetime import datetime, timezone
+
+    token, oauth_err = _get_google_oauth_token(user_id)
+    if oauth_err:
+        return oauth_err
+    if not token:
+        return "Google Calendar not connected. Click 'Connect' under Google Workspace in Agent Swarm first."
+
+    hdr = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+    base = "https://www.googleapis.com/calendar/v3/calendars/primary/events"
+
+    try:
+        if tool in ("gcal_delete_event", "calendar_delete_event"):
+            event_id = str(args.get("event_id", "")).strip()
+            if not event_id:
+                return "gcal_delete_event requires event_id"
+            r = _httpx.delete(f"{base}/{event_id}", headers=hdr, timeout=20.0)
+            if r.status_code in (200, 204):
+                return f"Deleted Calendar event {event_id}"
+            return _google_api_err("Google Calendar", r)
+
+        if tool in ("gcal_create_event", "calendar_create_event"):
+            summary = str(args.get("summary", "New Event")).strip()
+            start = str(args.get("start", "")).strip()
+            end = str(args.get("end", "")).strip()
+            if not start or not end:
+                return "gcal_create_event requires RFC3339 'start' and 'end' timestamps (or YYYY-MM-DD dates)"
+            event_body: dict = {
+                "summary": summary,
+                "start": {"date": start} if len(start) == 10 else {"dateTime": start},
+                "end": {"date": end} if len(end) == 10 else {"dateTime": end},
+            }
+            if args.get("description"):
+                event_body["description"] = str(args["description"])
+            if args.get("location"):
+                event_body["location"] = str(args["location"])
+            if isinstance(args.get("attendees"), list):
+                event_body["attendees"] = [{"email": str(e)} for e in args["attendees"] if e]
+            r = _httpx.post(base, headers=hdr, json=event_body, timeout=20.0)
+            return r.text[:2500] if r.status_code in (200, 201) else _google_api_err("Google Calendar", r)
+
+        # gcal_list_events
+        max_results = max(1, min(50, int(args.get("max_results", 10))))
+        params: dict = {
+            "maxResults": max_results,
+            "singleEvents": "true",
+            "orderBy": "startTime",
+            "timeMin": str(args.get("time_min") or datetime.now(timezone.utc).isoformat()),
+        }
+        if args.get("time_max"):
+            params["timeMax"] = str(args["time_max"])
+        if args.get("query"):
+            params["q"] = str(args["query"])
+        r = _httpx.get(base, headers=hdr, params=params, timeout=20.0)
+        return r.text[:6000] if r.status_code == 200 else _google_api_err("Google Calendar", r)
+    except Exception as exc:
+        return f"Google Calendar request failed: {exc}"
 
 
 def _dispatch_tool(
@@ -1904,6 +2334,7 @@ def _dispatch_tool(
     user_id: Optional[str] = None,
     agent_id: Optional[str] = None,
     worker: str = "Agent-A",
+    github_user_id: Optional[str] = None,
 ) -> str:
     """Dispatch a parsed tool call to the correct executor."""
     tool = tool_call.get("tool", "").lower()
@@ -1981,13 +2412,25 @@ def _dispatch_tool(
     if tool.startswith("figma_") or tool in ("get_file", "get_file_nodes", "get_comments", "get_image"):
         return _exec_figma(tool, args)
 
-    # GitHub tools
+    # GitHub tools (per-user OAuth token + PAT fallback)
     if tool.startswith("github_") or tool in ("get_repo", "search_code", "list_issues", "create_pr", "get_commit"):
-        return _exec_github(tool, args)
+        return _exec_github(tool, args, github_user_id)
 
-    # Google Drive tools
+    # Google Drive tools (shared per-user OAuth token + env fallback)
     if tool.startswith("gdrive_") or tool.startswith("google_drive_") or tool in ("read_doc", "create_drive_file"):
-        return _exec_google_drive(tool, args)
+        return _exec_google_drive(tool, args, user_id)
+
+    # Google Docs tools (shared per-user OAuth token)
+    if tool.startswith("gdocs_") or tool.startswith("docs_"):
+        return _exec_google_docs(tool, args, user_id)
+
+    # Google Sheets tools (shared per-user OAuth token)
+    if tool.startswith("gsheets_") or tool.startswith("sheets_"):
+        return _exec_google_sheets(tool, args, user_id)
+
+    # Google Calendar tools (shared per-user OAuth token)
+    if tool.startswith("gcal_") or tool.startswith("calendar_"):
+        return _exec_google_calendar(tool, args, user_id)
 
     return (
         f"Tool '{tool}' was recognised but has no local executor. "
@@ -2120,7 +2563,11 @@ async def _tool_use_loop(
                     "- read_query / write_query / list_tables: SQLite MCP database\n"
                     "- github_get_repo / github_search_code / github_list_issues: GitHub MCP\n"
                     "- figma_get_file / figma_get_file_nodes: Figma MCP\n"
-                    "- gmail_list_messages / gmail_get_message / send_email: Gmail MCP\n\n"
+                    "- gmail_list_messages / gmail_get_message / send_email: Gmail MCP\n"
+                    "- gdrive_search / gdrive_list / gdrive_read / gdrive_create: Google Drive MCP\n"
+                    "- gdocs_read / gdocs_create / gdocs_append: Google Docs MCP\n"
+                    "- gsheets_read / gsheets_write / gsheets_append / gsheets_create: Google Sheets MCP\n"
+                    "- gcal_list_events / gcal_create_event / gcal_delete_event: Google Calendar MCP\n\n"
                     
                     f"Original user request: {active_objective}\n\n"
                     
@@ -2182,6 +2629,7 @@ async def _tool_use_loop(
                     getattr(request, "user_id", None),
                     agent_id,
                     worker,
+                    getattr(request, "github_user_id", None),
                 )
             preview = result[:150].replace("\n", " ")
             _log(agent_id, f"   ✓ [{worker}] `{tool_name}` returned {len(result)} chars: {preview}...")
@@ -2359,6 +2807,7 @@ def _reconstruct_agent_request(
                 saved["human_in_loop"] if "human_in_loop" in saved else agent.get("human_in_loop", True)
             ),
             user_id=saved.get("user_id") or agent.get("user_id"),
+            github_user_id=saved.get("github_user_id") or agent.get("github_user_id"),
             worker_models=saved.get("worker_models") or agent.get("worker_models") or [],
         )
 
@@ -2756,6 +3205,7 @@ async def create_agent(
         "worker_models": request.worker_models,
         "human_in_loop": request.human_in_loop,
         "user_id": request.user_id,
+        "github_user_id": request.github_user_id,
         "status": "initialising",
         "created_at": now,
         "updated_at": now,
@@ -3029,6 +3479,48 @@ async def gmail_status(user_id: str = ""):
 async def gmail_disconnect(body: dict):
     if _GMAIL_OAUTH_AVAILABLE and body.get("user_id"):
         _gmail_oauth.disconnect(body["user_id"])  # type: ignore
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------------------
+# Per-user GitHub OAuth endpoints (multi-user MCP)
+# ---------------------------------------------------------------------------
+
+@app.get("/api/auth/github/login")
+async def github_login():
+    """Return GitHub OAuth authorization URL."""
+    if not _GITHUB_OAUTH_AVAILABLE:
+        raise HTTPException(status_code=503, detail="github_oauth module not available")
+    try:
+        return {"url": _github_oauth.build_login_url(state="prism_gh")}  # type: ignore
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.get("/api/auth/github/callback")
+async def github_callback(code: str = "", state: str = ""):
+    """Exchange ?code for token, store per GitHub user_id."""
+    if not _GITHUB_OAUTH_AVAILABLE:
+        raise HTTPException(status_code=503, detail="github_oauth module not available")
+    if not code:
+        raise HTTPException(status_code=400, detail="Missing ?code")
+    try:
+        return _github_oauth.exchange_code(code)  # type: ignore
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.get("/api/github/status")
+async def github_status(user_id: str = ""):
+    if not _GITHUB_OAUTH_AVAILABLE or not user_id:
+        return {"connected": False}
+    return _github_oauth.get_status(user_id)  # type: ignore
+
+
+@app.post("/api/github/disconnect")
+async def github_disconnect(body: dict):
+    if _GITHUB_OAUTH_AVAILABLE and body.get("user_id"):
+        _github_oauth.disconnect(body["user_id"])  # type: ignore
     return {"ok": True}
 
 

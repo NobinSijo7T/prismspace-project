@@ -150,7 +150,7 @@ export interface AIPromptProps {
 
 const DEFAULT_MODELS: AIPromptModel[] = [
   { id: "nvidia/nemotron-3.5-lightning-30b-a3b", name: "Nemotron 3.5 30B", provider: "nvidia", badge: "NVIDIA NIM" },
-  { id: "llama-3.3-70b-versatile", name: "Llama 3.3 70B", provider: "groq", badge: "Groq Cloud" },
+  { id: "openai/gpt-oss-120b", name: "GPT-OSS 120B", provider: "groq", badge: "Groq Cloud" },
   { id: "gpt-4o", name: "GPT-4o", provider: "openai", badge: "OpenAI" },
   { id: "claude-3-7-sonnet-latest", name: "Claude 3.7 Sonnet", provider: "anthropic", badge: "Anthropic" },
   { id: "gemini-2.0-flash", name: "Gemini 2.0 Flash", provider: "google", badge: "Google" },
@@ -312,37 +312,27 @@ export function AIPrompt({
   return (
     <div
       className={cn(
-        "group relative flex flex-col transition-all duration-200",
+        "group relative flex flex-col transition-colors duration-150",
         compact
-          ? "rounded-xl border border-[rgba(255,255,255,0.08)] bg-[#090c12]/95 shadow-[0_4px_20px_rgba(0,0,0,0.4)] focus-within:border-[rgba(0,223,129,0.35)] focus-within:shadow-[0_0_20px_rgba(0,223,129,0.12)]"
-          : "rounded-2xl border border-[rgba(255,255,255,0.08)] bg-[#090c12]/90 backdrop-blur-xl shadow-[0_8px_32px_rgba(0,0,0,0.6)] focus-within:border-[rgba(0,223,129,0.4)] focus-within:shadow-[0_0_25px_rgba(0,223,129,0.14)]",
+          ? "rounded-xl border border-white/[0.08] bg-[#0b0f16] focus-within:border-[#00df81]/45"
+          : "rounded-xl border border-white/[0.08] bg-white/[0.02] focus-within:border-[#00df81]/45",
         className
       )}
     >
-      {/* ── Optional Header with Telemetry & Chips (Standard Mode) ── */}
+      {/* ── Optional Header with Chips (Standard Mode) ── */}
       {!compact && (headerText || templates.length > 0 || headerAction) && (
-        <div className="flex flex-col gap-2 p-3 pb-2 border-b border-[rgba(255,255,255,0.06)] flex-shrink-0">
+        <div className="flex flex-col gap-2 border-b border-white/[0.06] px-3.5 py-2.5 flex-shrink-0">
           {(headerText || headerAction) && (
             <div className="flex items-center justify-between gap-3">
               <div className="flex items-center gap-2">
-                <span className="relative flex size-2">
-                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[#00df81] opacity-75" />
-                  <span className="relative inline-flex size-2 rounded-full bg-[#00df81]" />
-                </span>
                 {headerText && (
-                  <span
-                    className="text-xs font-bold tracking-wider uppercase"
-                    style={{
-                      fontFamily: "'JetBrains Mono', monospace",
-                      color: "var(--prism-primary, #00df81)",
-                    }}
-                  >
+                  <span className="text-[13px] font-medium text-slate-100">
                     {headerText}
                   </span>
                 )}
                 {headerSubtitle && (
-                  <span className="text-[11px] font-mono text-white/40">
-                    · {headerSubtitle}
+                  <span className="text-xs text-slate-500">
+                    {headerSubtitle}
                   </span>
                 )}
               </div>
@@ -352,7 +342,7 @@ export function AIPrompt({
 
           {/* Quick Objective Chips */}
           {templates.length > 0 && (
-            <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+            <div className="flex flex-wrap items-center gap-1.5">
               {templates.map((tpl) => (
                 <button
                   key={tpl.label}
@@ -363,9 +353,9 @@ export function AIPrompt({
                     onChange?.(nextVal);
                     setTimeout(() => adjustHeight(), 10);
                   }}
-                  className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-mono transition-all border border-[rgba(255,255,255,0.08)] bg-white/[0.03] text-white/60 hover:border-[rgba(0,223,129,0.4)] hover:bg-[rgba(0,223,129,0.08)] hover:text-white"
+                  className="inline-flex items-center gap-1 rounded-md border border-white/[0.07] bg-white/[0.02] px-2 py-0.5 text-[11px] text-slate-400 transition-colors hover:border-white/20 hover:bg-white/[0.06] hover:text-slate-100 cursor-pointer"
                 >
-                  <span className="text-[#00df81]">+</span>
+                  <span className="text-slate-500">+</span>
                   {tpl.label}
                 </button>
               ))}
@@ -739,10 +729,9 @@ export function AIPrompt({
               onClick={handleSubmit}
               disabled={!value.trim() || loading || disabled || submitDisabled}
               className={cn(
-                "inline-flex h-9 items-center justify-center gap-2 rounded-xl px-4 text-xs font-bold transition-all",
-                "bg-gradient-to-r from-[#00df81] to-[#00b368] text-[#06190e]",
-                "shadow-[0_0_16px_rgba(0,223,129,0.28)] hover:shadow-[0_0_24px_rgba(0,223,129,0.5)] hover:brightness-110 active:scale-[0.98]",
-                "disabled:opacity-30 disabled:pointer-events-none disabled:shadow-none font-mono tracking-wide"
+                "inline-flex h-8 items-center justify-center gap-1.5 rounded-lg px-3.5 text-xs font-semibold transition-opacity cursor-pointer",
+                "bg-[#00df81] text-[#06190e] hover:opacity-90 active:scale-[0.98]",
+                "disabled:opacity-35 disabled:pointer-events-none"
               )}
             >
               {loading ? (
@@ -752,9 +741,8 @@ export function AIPrompt({
                 </>
               ) : (
                 <>
-                  <Sparkles className="size-3.5" />
                   <span>{submitLabel}</span>
-                  <ArrowRight className="size-3.5 ml-0.5 opacity-80" />
+                  <ArrowRight className="size-3.5" />
                 </>
               )}
             </button>

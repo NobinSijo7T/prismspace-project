@@ -92,6 +92,7 @@ export interface CreateAgentPayload {
   human_in_loop?: boolean;
   chat_history?: AgentChatContextMessage[];
   user_id?: string;
+  github_user_id?: string;
   worker_models?: Array<{ model: string; provider: ModelProvider; api_key?: string }>;
 }
 
@@ -199,6 +200,26 @@ export async function gmailStatus(user_id: string) {
   return res.json();
 }
 
+// Per-user GitHub owner stored after OAuth callback (?github_user_id=...)
+export function getGithubUserId(): string | null {
+  if (typeof window === 'undefined') return null;
+  const q = new URLSearchParams(window.location.search).get('github_user_id');
+  if (q) localStorage.setItem('prism_github_user_id', q);
+  return localStorage.getItem('prism_github_user_id');
+}
+
+export async function connectGithub(): Promise<void> {
+  const res = await fetch('/api/auth/github/login', { cache: 'no-store' });
+  const data = await res.json();
+  if (data.url) window.location.href = data.url;
+  else throw new Error(data.detail ?? 'GitHub login URL failed');
+}
+
+export async function githubStatus(user_id: string) {
+  const res = await fetch(`/api/auth/github/status?user_id=${encodeURIComponent(user_id)}`, { cache: 'no-store' });
+  return res.json();
+}
+
 const BASE = '/api/agent-swarm';
 
 // ── CRUD ─────────────────────────────────────────────────────────────────────
@@ -223,6 +244,7 @@ export async function createAgent(payload: CreateAgentPayload): Promise<SwarmAge
       human_in_loop: payload.human_in_loop ?? true,
       chat_history: payload.chat_history ?? [],
       user_id: payload.user_id ?? getGmailUserId() ?? undefined,
+      github_user_id: payload.github_user_id ?? getGithubUserId() ?? undefined,
       worker_models: payload.worker_models ?? undefined,
     }),
   });

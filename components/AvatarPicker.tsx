@@ -6,6 +6,7 @@
 
 import { useState, useRef, useEffect } from 'react';
 import Image from 'next/image';
+import { motion, AnimatePresence } from 'motion/react';
 import { ModernUserIcon, ModernIconVariant } from './ui/ModernUserIcon';
 
 interface AvatarPickerProps {
@@ -13,14 +14,15 @@ interface AvatarPickerProps {
   onAvatarChange: (avatar: string) => void;
 }
 
-export const MODERN_AVATARS: { id: string; name: string; variant: ModernIconVariant; tag: string }[] = [
-  { id: 'modern:zenith', name: 'Zenith Minimal', variant: 'zenith', tag: 'Pure Sleek' },
-  { id: 'modern:mono', name: 'Mono Contour', variant: 'mono', tag: 'Minimal Line' },
-  { id: 'modern:minimal', name: 'Minimal Luxe', variant: 'minimal', tag: 'Platinum' },
-  { id: 'modern:cyber', name: 'Cyber Operator', variant: 'cyber', tag: 'Neon Visor' },
-  { id: 'modern:prism', name: 'Prism Hologram', variant: 'prism', tag: 'Refraction' },
-  { id: 'modern:matrix', name: 'Neural Matrix', variant: 'matrix', tag: 'Digital Wire' },
-  { id: 'modern:phantom', name: 'Stealth Obsidian', variant: 'phantom', tag: 'Cyan Glow' },
+export const MODERN_AVATARS: { id: string; name: string; variant: ModernIconVariant }[] = [
+  { id: 'modern:zenith', name: 'Apex', variant: 'zenith' },
+  { id: 'modern:prism', name: 'Refract', variant: 'prism' },
+  { id: 'modern:mono', name: 'Eclipse', variant: 'mono' },
+  { id: 'modern:minimal', name: 'Pearl', variant: 'minimal' },
+  { id: 'modern:matrix', name: 'Hexgrid', variant: 'matrix' },
+  { id: 'modern:phantom', name: 'Horizon', variant: 'phantom' },
+  { id: 'modern:cyber', name: 'Aperture', variant: 'cyber' },
+  { id: 'modern:aurora', name: 'Solstice', variant: 'aurora' },
 ];
 
 const EMOJI_AVATARS = [
@@ -86,7 +88,7 @@ export function AvatarPicker({ currentAvatar, onAvatarChange }: AvatarPickerProp
         onClick={() => setShowPicker(!showPicker)}
         aria-label="Change avatar"
         aria-expanded={showPicker}
-        className="relative w-24 h-24 rounded-full overflow-hidden border-2 border-white/20 hover:border-[#00df81]/60 transition-all group shadow-lg cursor-pointer"
+        className="relative w-24 h-24 rounded-full overflow-hidden border-2 border-white/20 hover:border-[#00df81]/60 transition-[border-color,transform] duration-150 ease-out active:scale-[0.97] group shadow-lg cursor-pointer"
       >
         {isImage ? (
           <Image
@@ -118,86 +120,103 @@ export function AvatarPicker({ currentAvatar, onAvatarChange }: AvatarPickerProp
       </button>
 
       {/* Picker Modal */}
-      {showPicker && (
-        <>
-          {/* Backdrop */}
-          <div
+      <AnimatePresence>
+        {showPicker && (
+          <motion.div
+            key="avatar-picker-backdrop"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.15 }}
             className="fixed inset-0 z-40"
             onClick={() => setShowPicker(false)}
           />
-
-          {/* Picker Content */}
-          <div
+        )}
+      </AnimatePresence>
+      <AnimatePresence>
+        {showPicker && (
+          <motion.div
+            key="avatar-picker-popover"
             data-translucent="true"
+            initial={{ opacity: 0, scale: 0.94, y: -6 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{
+              opacity: 0,
+              scale: 0.95,
+              y: -4,
+              transition: { duration: 0.12, ease: [0.32, 0, 0.67, 0] },
+            }}
+            transition={{ type: 'spring', stiffness: 420, damping: 28, mass: 0.7 }}
+            style={{ transformOrigin: 'top left', willChange: 'transform, opacity' }}
             className="absolute left-0 top-28 z-50 w-[min(22rem,calc(100vw-3rem))] bg-[#090c12] border border-white/10 rounded-xl shadow-2xl p-4 backdrop-blur-xl"
           >
             {/* Tabs */}
-            <div className="flex gap-1.5 mb-4 p-1 bg-black/40 rounded-lg border border-white/5">
+            <div className="mb-3.5 flex gap-1 rounded-lg border border-white/[0.06] bg-black/40 p-1">
               <button
+                type="button"
                 onClick={() => setTab('modern')}
-                className={`flex-1 px-2.5 py-1.5 rounded-md text-xs font-semibold transition-all ${
+                className={`flex-1 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
                   tab === 'modern'
-                    ? 'bg-[#00df81]/20 text-[#00df81] border border-[#00df81]/40 shadow-sm'
+                    ? 'bg-white/[0.1] text-white'
                     : 'text-slate-400 hover:text-slate-200'
                 }`}
               >
-                ✨ Modern
+                Avatars
               </button>
               <button
+                type="button"
                 onClick={() => setTab('emoji')}
-                className={`flex-1 px-2.5 py-1.5 rounded-md text-xs font-semibold transition-all ${
+                className={`flex-1 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
                   tab === 'emoji'
-                    ? 'bg-[#00df81]/20 text-[#00df81] border border-[#00df81]/40 shadow-sm'
+                    ? 'bg-white/[0.1] text-white'
                     : 'text-slate-400 hover:text-slate-200'
                 }`}
               >
-                😀 Emoji
+                Emoji
               </button>
               <button
+                type="button"
                 onClick={() => setTab('upload')}
-                className={`flex-1 px-2.5 py-1.5 rounded-md text-xs font-semibold transition-all ${
+                className={`flex-1 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
                   tab === 'upload'
-                    ? 'bg-[#00df81]/20 text-[#00df81] border border-[#00df81]/40 shadow-sm'
+                    ? 'bg-white/[0.1] text-white'
                     : 'text-slate-400 hover:text-slate-200'
                 }`}
               >
-                📷 Upload
+                Upload
               </button>
             </div>
 
-            {/* Modern Tab */}
+            {/* Modern Avatars Grid */}
             {tab === 'modern' && (
-              <div className="grid grid-cols-1 gap-2 max-h-72 overflow-y-auto pr-1">
+              <div className="grid grid-cols-4 gap-2">
                 {MODERN_AVATARS.map((item) => {
-                  const isSelected =
-                    (currentAvatar === item.id) ||
-                    (item.id === 'modern:cyber' && (currentAvatar === '👤' || !currentAvatar || currentAvatar === 'default'));
+                  const isSelected = isModern && modernVariant === item.variant;
 
                   return (
                     <button
                       key={item.id}
+                      type="button"
                       onClick={() => {
                         onAvatarChange(item.id);
                         setShowPicker(false);
                       }}
-                      className={`flex items-center gap-3 p-2 rounded-lg text-left transition-all border ${
+                      className={`group flex flex-col items-center gap-1.5 rounded-xl border p-2 text-center transition-[background-color,border-color,transform] duration-150 active:scale-[0.96] cursor-pointer ${
                         isSelected
-                          ? 'bg-[#00df81]/10 border-[#00df81]/50 shadow-[0_0_12px_rgba(0,223,129,0.15)]'
-                          : 'bg-white/[0.02] border-white/5 hover:bg-white/[0.06] hover:border-white/15'
+                          ? 'border-[#00df81]/60 bg-[#00df81]/10'
+                          : 'border-white/[0.06] bg-white/[0.02] hover:border-white/15 hover:bg-white/[0.06]'
                       }`}
                     >
-                      <div className="w-10 h-10 rounded-full overflow-hidden flex-shrink-0 border border-[#00df81]/30">
-                        <ModernUserIcon variant={item.variant} className="w-full h-full" />
+                      <div className={`h-11 w-11 overflow-hidden rounded-full ring-1 transition-transform duration-150 group-hover:scale-105 ${
+                        isSelected ? 'ring-[#00df81]/70' : 'ring-white/10'
+                      }`}>
+                        <ModernUserIcon variant={item.variant} className="h-full w-full" />
                       </div>
-                      <div className="flex-1 min-w-0">
-                        <div className="flex items-center justify-between">
-                          <p className="text-xs font-semibold text-white truncate">{item.name}</p>
-                          <span className="text-[10px] font-mono text-[#00df81] uppercase px-1.5 py-0.5 rounded bg-[#00df81]/10">
-                            {item.tag}
-                          </span>
-                        </div>
-                        <p className="text-[11px] text-slate-400 truncate">Preset vector icon</p>
-                      </div>
+                      <span className={`text-[11px] font-medium leading-tight ${
+                        isSelected ? 'text-[#00df81]' : 'text-slate-300'
+                      }`}>
+                        {item.name}
+                      </span>
                     </button>
                   );
                 })}
@@ -239,8 +258,7 @@ export function AvatarPicker({ currentAvatar, onAvatarChange }: AvatarPickerProp
                   onClick={() => fileInputRef.current?.click()}
                   className="w-full px-4 py-3 bg-[#00df81] hover:bg-[#00f590] text-[#06190e] font-semibold rounded-lg transition-all flex items-center justify-center gap-2 shadow-lg shadow-[#00df81]/20 cursor-pointer"
                 >
-                  <span>📁</span>
-                  Choose Image
+                  <span>Choose Image</span>
                 </button>
                 {uploadError && (
                   <p role="alert" className="text-xs font-mono text-rose-400 text-center">
@@ -252,9 +270,9 @@ export function AvatarPicker({ currentAvatar, onAvatarChange }: AvatarPickerProp
                 </p>
               </div>
             )}
-          </div>
-        </>
-      )}
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 }
