@@ -4,7 +4,7 @@
  */
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Braces,
   ChevronRight,
@@ -22,7 +22,7 @@ import {
   X,
 } from 'lucide-react';
 
-interface WorkspaceFile {
+export interface WorkspaceFile {
   path: string;
   language: string;
   content: string;
@@ -35,6 +35,8 @@ interface CodeWorkspaceProps {
   onClose?: () => void;
   onOpenSettings?: () => void;
   githubConfigured?: boolean;
+  workspaceFiles?: WorkspaceFile[] | null;
+  workspaceSyncKey?: number;
 }
 
 const STARTER_FILES: WorkspaceFile[] = [
@@ -52,9 +54,132 @@ const STARTER_FILES: WorkspaceFile[] = [
 
 const languageFor = (path: string) => path.split('.').pop() || 'text';
 
-export function CodeWorkspace({ objective, onObjectiveChange, onRunMission, onClose, onOpenSettings, githubConfigured = false }: CodeWorkspaceProps) {
-  const [files, setFiles] = useState<WorkspaceFile[]>(STARTER_FILES);
-  const [activePath, setActivePath] = useState('index.html');
+function buildReactPreviewHtml(reactSource: string, cssSource = '', title = 'Prism React Preview'): string {
+  // Strip ES module imports and adapt default export for standalone UMD Babel execution in iframe
+  const cleanedCode = reactSource
+    .replace(/^\s*import\s+[\s\S]*?from\s+['"][^'"]+['"];?\s*$/gm, '')
+    .replace(/^\s*import\s+['"][^'"]+['"];?\s*$/gm, '')
+    .replace(/export\s+default\s+function\s+([A-Za-z0-9_]+)/g, 'function $1')
+    .replace(/export\s+default\s+([A-Za-z0-9_]+)\s*;?/g, 'window.__PrismApp = $1;')
+    .replace(/export\s+(const|function|class)\s+/g, '$1 ');
+
+  const fnMatch = reactSource.match(/export\s+default\s+function\s+([A-Za-z0-9_]+)/);
+  const componentName = fnMatch?.[1] || 'App';
+  const mountTarget = cleanedCode.includes('window.__PrismApp') ? 'window.__PrismApp' : componentName;
+
+  return `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>${title}</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <style>${cssSource}</style>
+  </head>
+  <body class="bg-white text-slate-900 antialiased">
+    <div id="root"></div>
+    <script type="text/babel">
+      const { useState, useEffect, useMemo, useRef, useCallback } = React;
+      ${cleanedCode}
+      const RootComp = typeof ${mountTarget} !== 'undefined' ? ${mountTarget} : (() => null);
+      ReactDOM.createRoot(document.getElementById('root')).render(<RootComp />);
+    </script>
+  </body>
+</html>`;
+}
+
+/**
+ * Extract fenced code blocks with optional filepath annotations from agent output,
+ * synthesizing a runnable `index.html` preview wrapper for React TSX/JSX outputs when needed.
+ */
+export function extractWorkspaceFilesFromMarkdown(markdown: string): WorkspaceFile[] {
+  if (!markdown || !markdown.includes('```')) return [];
+
+  const fileMap = new Map<string, WorkspaceFile>();
+  const fenceRegex = /```([a-zA-Z0-9_-]*)\s*\r?\n([\s\S]*?)```/g;
+  let match: RegExpExecArray | null;
+  let fallbackIndex = 1;
+
+  while ((match = fenceRegex.exec(markdown)) !== null) {
+    const lang = (match[1] || 'text').toLowerCase();
+    let code = match[2].trim();
+    if (!code || lang === 'json' && /"tool"\s*:/.test(code)) continue;
+    if (['bash', 'sh', 'powershell', 'ps1', 'text', 'txt'].includes(lang)) continue;
+
+    // Look for filepath on first line comment
+    let detectedPath: string | null = null;
+    const firstLine = code.split(/\r?\n/, 1)[0] || '';
+    const commentPathMatch = firstLine.match(
+      /^(?:\/\/|#|\/\*|<!--)\s*(?:filepath:\s*)?([A-Za-z0-9_./-]+\.[a-zA-Z0-9]+)\s*(?:\*\/|-->)?\s*$/i,
+    );
+    if (commentPathMatch) {
+      detectedPath = commentPathMatch[1].replace(/^\/+/, '');
+      code = code.split(/\r?\n/).slice(1).join('\n').trim();
+    } else {
+      // Look at immediately preceding heading/inline code line
+      const before = markdown.slice(Math.max(0, match.index - 140), match.index);
+      const prevMatch = before.match(/`([A-Za-z0-9_./-]+\.(?:html|tsx|jsx|ts|js|css))`\s*:?\s*$/i);
+      if (prevMatch) {
+        detectedPath = prevMatch[1].replace(/^\/+/, '');
+      }
+    }
+
+    if (!detectedPath) {
+      if (lang === 'html') detectedPath = 'index.html';
+      else if (lang === 'css') detectedPath = 'src/styles.css';
+      else if (lang === 'tsx' || lang === 'jsx') detectedPath = fileMap.has('src/App.tsx') ? `src/Component${fallbackIndex++}.${lang}` : `src/App.${lang}`;
+      else if (lang === 'ts' || lang === 'js') detectedPath = `src/script${fallbackIndex++}.${lang}`;
+      else continue;
+    }
+
+    if (!code) continue;
+    fileMap.set(detectedPath, {
+      path: detectedPath,
+      language: languageFor(detectedPath),
+      content: code,
+    });
+  }
+
+  const files = Array.from(fileMap.values());
+  if (files.length === 0) return [];
+
+  const hasRunnableHtml = files.some(
+    (f) => f.path.endsWith('.html') && (/<html/i.test(f.content) || /<!doctype/i.test(f.content)),
+  );
+  if (!hasRunnableHtml) {
+    const reactEntry = files.find((f) => /\.(tsx|jsx)$/i.test(f.path));
+    const cssEntry = files.find((f) => f.path.endsWith('.css'));
+    if (reactEntry) {
+      files.unshift({
+        path: 'index.html',
+        language: 'html',
+        content: buildReactPreviewHtml(reactEntry.content, cssEntry?.content || ''),
+      });
+    }
+  }
+
+  return files;
+}
+
+export function CodeWorkspace({
+  objective,
+  onObjectiveChange,
+  onRunMission,
+  onClose,
+  onOpenSettings,
+  githubConfigured = false,
+  workspaceFiles = null,
+  workspaceSyncKey = 0,
+}: CodeWorkspaceProps) {
+  const [files, setFiles] = useState<WorkspaceFile[]>(
+    workspaceFiles && workspaceFiles.length > 0 ? workspaceFiles : STARTER_FILES,
+  );
+  const [activePath, setActivePath] = useState(
+    workspaceFiles && workspaceFiles.length > 0 ? workspaceFiles[0].path : 'index.html',
+  );
   const [terminalInput, setTerminalInput] = useState('npm run test');
   const [terminalLines, setTerminalLines] = useState<string[]>([
     '$ workspace ready',
@@ -63,6 +188,17 @@ export function CodeWorkspace({ objective, onObjectiveChange, onRunMission, onCl
   const [previewNonce, setPreviewNonce] = useState(0);
   const [newFileName, setNewFileName] = useState('');
   const [showNewFile, setShowNewFile] = useState(false);
+
+  useEffect(() => {
+    if (!workspaceFiles || workspaceFiles.length === 0) return;
+    setFiles(workspaceFiles);
+    const preferred =
+      workspaceFiles.find((f) => /\.(tsx|jsx)$/i.test(f.path)) ||
+      workspaceFiles.find((f) => f.path === 'index.html') ||
+      workspaceFiles[0];
+    if (preferred) setActivePath(preferred.path);
+    setPreviewNonce((n) => n + 1);
+  }, [workspaceFiles, workspaceSyncKey]);
 
   const activeFile = files.find((file) => file.path === activePath) ?? files[0];
   const previewDocument = useMemo(

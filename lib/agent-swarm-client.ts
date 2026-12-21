@@ -385,38 +385,121 @@ export async function checkSwarmHealth(): Promise<boolean> {
 
 // ── SSE log streaming ────────────────────────────────────────────────────────
 
+export interface LogSnapshotResponse {
+  entries: { index: number; line: string }[];
+  next_index: number;
+  done: boolean;
+  status?: AgentStatus;
+}
+
+export async function getAgentLogsSnapshot(agentId: string, since = 0): Promise<LogSnapshotResponse> {
+  const res = await fetch(`${BASE}/agents/${agentId}/logs?format=json&since=${since}`, {
+    cache: 'no-store',
+  });
+  if (!res.ok) {
+    throw new Error(`Failed to fetch logs: ${res.status}`);
+  }
+  return res.json();
+}
+
 /**
- * Opens a Server-Sent Events connection that calls `onLine` for every new log
- * entry and `onDone` when the agent finishes (completed/failed/cancelled).
+ * Loads the current log snapshot immediately, then streams live Server-Sent
+ * Events from `next_index` with automatic polling fallback if SSE drops.
  *
- * Returns a cleanup function that closes the EventSource.
+ * Returns a cleanup function that closes any active EventSource or timer.
  */
 export function streamAgentLogs(
   agentId: string,
   onLine: (line: string, index: number) => void,
   onDone: () => void,
 ): () => void {
-  const es = new EventSource(`${BASE}/agents/${agentId}/logs`);
+  let closed = false;
+  let nextIndex = 0;
+  const seen = new Set<number>();
+  let es: EventSource | null = null;
+  let pollTimer: ReturnType<typeof setInterval> | null = null;
 
-  es.onmessage = (evt) => {
-    try {
-      const payload = JSON.parse(evt.data);
-      if (payload.done) {
-        onDone();
-        es.close();
-      } else if (payload.line !== undefined) {
-        onLine(payload.line as string, payload.index as number);
-      }
-    } catch {
-      // ignore malformed frames
+  const emitEntry = (line: string, index: number) => {
+    if (closed || seen.has(index)) return;
+    seen.add(index);
+    if (index >= nextIndex) nextIndex = index + 1;
+    onLine(line, index);
+  };
+
+  const stopAll = () => {
+    closed = true;
+    es?.close();
+    es = null;
+    if (pollTimer) {
+      clearInterval(pollTimer);
+      pollTimer = null;
     }
   };
 
-  es.onerror = () => {
-    es.close();
+  const startPollingFallback = () => {
+    if (closed || pollTimer) return;
+    pollTimer = setInterval(async () => {
+      if (closed) return;
+      try {
+        const snap = await getAgentLogsSnapshot(agentId, nextIndex);
+        for (const entry of snap.entries ?? []) {
+          emitEntry(entry.line, entry.index);
+        }
+        if (snap.done) {
+          stopAll();
+          onDone();
+        }
+      } catch {
+        // retry on next tick while mounted
+      }
+    }, 1500);
   };
 
-  return () => es.close();
+  const openStream = () => {
+    if (closed) return;
+    es = new EventSource(`${BASE}/agents/${agentId}/logs?since=${nextIndex}`);
+
+    es.onmessage = (evt) => {
+      try {
+        const payload = JSON.parse(evt.data);
+        if (payload.done) {
+          stopAll();
+          onDone();
+        } else if (payload.line !== undefined && typeof payload.index === 'number') {
+          emitEntry(payload.line as string, payload.index as number);
+        }
+      } catch {
+        // ignore malformed frames
+      }
+    };
+
+    es.onerror = () => {
+      es?.close();
+      es = null;
+      startPollingFallback();
+    };
+  };
+
+  // Fetch immediate snapshot first so existing logs appear instantly even if SSE warms up
+  getAgentLogsSnapshot(agentId, 0)
+    .then((snap) => {
+      if (closed) return;
+      for (const entry of snap.entries ?? []) {
+        emitEntry(entry.line, entry.index);
+      }
+      if (snap.next_index > nextIndex) nextIndex = snap.next_index;
+      if (snap.done) {
+        stopAll();
+        onDone();
+      } else {
+        openStream();
+      }
+    })
+    .catch(() => {
+      if (!closed) openStream();
+    });
+
+  return stopAll;
 }
 
 // ── Status helpers ────────────────────────────────────────────────────────────

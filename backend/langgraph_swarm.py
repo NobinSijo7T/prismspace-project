@@ -290,8 +290,35 @@ class SwarmGraphState(TypedDict, total=False):
     error: Optional[str]
 
 
+def _is_coding_task(objective: str) -> bool:
+    import re
+
+    text = (objective or "").strip()
+    if not text:
+        return False
+    has_explicit_url_or_web_tool = bool(
+        re.search(
+            r"(https?://|www\.|\b(browser|playwright|scrape|crawl|duckduckgo|browse|gmail|google\s*drive|gdocs|gsheets|google\s*calendar|calendar|email|inbox|github\s*repo|pull\s*request|open\s+site|visit\s+site)\b)",
+            text,
+            re.IGNORECASE,
+        )
+    )
+    if has_explicit_url_or_web_tool:
+        return False
+    return bool(
+        re.search(
+            r"\b(react|next\.?js|html|css|tailwind|landing\s*page|web\s*app|webapp|website|page|component|frontend|ui|ux|design|create|build|code|tsx|jsx|typescript|javascript|dashboard|portfolio|app)\b",
+            text,
+            re.IGNORECASE,
+        )
+    )
+
+
 def _needs_tools(objective: str) -> bool:
     import re
+
+    if _is_coding_task(objective):
+        return False
 
     return bool(
         re.search(
@@ -334,9 +361,36 @@ def build_swarm_graph(
         on_status_fn(agent_id, "planning", "plan_node", None)
 
         existing_plan = state.get("semantic_plan")
+        coding_mode = _is_coding_task(objective)
         if existing_plan and existing_plan.get("assignments"):
             plan = existing_plan
             log_fn(agent_id, "[LANGGRAPH] Restored semantic plan from checkpoint")
+        elif coding_mode:
+            roles = ["Architect", "Builder", "Reviewer"]
+            subtasks = [
+                f"Design the architecture, visual system, palette, typography, and component structure for: {objective}",
+                f"Write complete, production-ready code files (including standalone runnable index.html + React components) for: {objective}",
+                f"Review visual craft, responsiveness, accessibility, and output the complete final code files for: {objective}",
+            ]
+            plan = {
+                "tab_mode": "code_workspace",
+                "reason": "Code & UI design objective — routing to Code Workspace agents without browser search.",
+                "urls": [],
+                "clauses": [objective],
+                "assignments": [
+                    {
+                        "worker": f"Agent-{chr(65 + i)}",
+                        "role": roles[i],
+                        "subtask": subtasks[i],
+                        "target_url": None,
+                        "tab_id": "code-workspace",
+                        "tab_label": f"Workspace · {roles[i]}",
+                    }
+                    for i in range(max(1, min(3, max_agents)))
+                ],
+                "semantic_model": {"backend": "code_workspace_router", "index_vectors": 0},
+            }
+            log_fn(agent_id, "💻 Code & design objective detected — assigning Architect / Builder / Reviewer directly to Code Workspace (Playwright browser skipped)")
         else:
             log_fn(agent_id, f"Compiling LangGraph execution DAG for: <<{objective}>>")
             plan = await asyncio.to_thread(plan_fn, objective, max_agents)
@@ -521,6 +575,7 @@ def build_swarm_graph(
         url_b_hint = f"\nAssigned URL: {url_b}" if url_b else ""
         req_tools = 1 if _needs_tools(state["objective"]) else 0
 
+        coding_mode = state.get("tab_mode") == "code_workspace" or _is_coding_task(state["objective"])
         partial = load_partial_outputs(agent_id)
         existing_a = state.get("out_a") or partial.get("out_a")
         existing_b = state.get("out_b") or partial.get("out_b")
@@ -531,57 +586,88 @@ def build_swarm_graph(
 
         async def _run_a() -> str:
             if existing_a:
-                log_fn(agent_id, "[LANGGRAPH] Restored Agent-A (Tab 1) output from checkpoint")
+                log_fn(agent_id, "[LANGGRAPH] Restored Agent-A output from checkpoint")
                 return existing_a
             res_a = await run_worker_fn(
                 agent_id,
                 worker="Agent-A",
-                role_title="Navigator",
+                role_title="Architect" if coding_mode else "Navigator",
                 role_instructions=(
-                    "You own Browser Tab 1 (`Agent-A`). Work independently in your own isolated browser tab. "
-                    "If your subtask involves a URL, website, or web search/research (even without an explicit URL), "
-                    "use `browser_navigate` (e.g. target URL or `https://duckduckgo.com/?q=<query>`), `browser_click`, "
-                    "`browser_extract`, or `browser_screenshot` to inspect real web results. "
-                    "Otherwise use the relevant MCP/workspace tools."
+                    "You are the Lead UI & System Architect for the built-in PrismSpace Code Workspace. "
+                    "Design the visual direction, layout hierarchy, typography, palette, component structure, and copy directly. "
+                    "Do NOT open Playwright browser (`browser_*`) or search DuckDuckGo."
+                    if coding_mode
+                    else (
+                        "You own Browser Tab 1 (`Agent-A`). Work independently in your own isolated browser tab. "
+                        "If your subtask involves a URL, website, or web search/research (even without an explicit URL), "
+                        "use `browser_navigate` (e.g. target URL or `https://duckduckgo.com/?q=<query>`), `browser_click`, "
+                        "`browser_extract`, or `browser_screenshot` to inspect real web results. "
+                        "Otherwise use the relevant MCP/workspace tools."
+                    )
                 ),
                 worker_objective=(
-                    f"Primary Objective: {state['objective']}{url_a_hint}\n"
-                    f"Your Assigned Subtask (Tab 1 · Agent-A): {subtask_a}\n\n"
-                    "Perform your assigned subtask in Browser Tab 1 and report exact observed facts."
+                    f"Primary Objective: {state['objective']}\n"
+                    f"Your Assigned Subtask (Agent-A · Architect): {subtask_a}\n\n"
+                    "Produce a concise, concrete architecture & UI design blueprint for the Code Workspace Builder. Do not invoke any browser tools."
+                    if coding_mode
+                    else (
+                        f"Primary Objective: {state['objective']}{url_a_hint}\n"
+                        f"Your Assigned Subtask (Tab 1 · Agent-A): {subtask_a}\n\n"
+                        "Perform your assigned subtask in Browser Tab 1 and report exact observed facts."
+                    )
                 ),
                 worker_index=0,
-                max_iterations=5,
-                max_correction_attempts=req_tools,
+                max_iterations=1 if coding_mode else 5,
+                max_correction_attempts=0 if coding_mode else req_tools,
             )
             save_partial_output(agent_id, "out_a", res_a)
             return res_a
 
         async def _run_b() -> str:
             if existing_b:
-                log_fn(agent_id, "[LANGGRAPH] Restored Agent-B (Tab 2) output from checkpoint")
+                log_fn(agent_id, "[LANGGRAPH] Restored Agent-B output from checkpoint")
                 return existing_b
             res_b = await run_worker_fn(
                 agent_id,
                 worker="Agent-B",
-                role_title="Analyst",
+                role_title="Builder" if coding_mode else "Analyst",
                 role_instructions=(
-                    "You own Browser Tab 2 (`Agent-B`). Work concurrently in your own isolated browser tab. "
-                    "Use `browser_navigate`, `browser_extract`, `browser_scroll`, and MCP tools "
-                    "(`set_memory`, `write_query`, `github_*`, `figma_*`, `read_file`) to complete your assigned subtask."
+                    "You are the Lead Frontend Builder for the built-in PrismSpace Code Workspace. "
+                    "Write complete, clean, working code in fenced code blocks with filepath comments on the first line: "
+                    "e.g. ```tsx\n// filepath: src/App.tsx\n...``` and ALWAYS include a standalone runnable ```html\n<!-- filepath: index.html -->\n...``` "
+                    "that renders immediately inside an iframe preview (using React 18 UMD + Babel or Tailwind CDN / crisp custom CSS). "
+                    "Do NOT use `browser_*` tools and do NOT write files to the host filesystem."
+                    if coding_mode
+                    else (
+                        "You own Browser Tab 2 (`Agent-B`). Work concurrently in your own isolated browser tab. "
+                        "Use `browser_navigate`, `browser_extract`, `browser_scroll`, and MCP tools "
+                        "(`set_memory`, `write_query`, `github_*`, `figma_*`, `read_file`) to complete your assigned subtask."
+                    )
                 ),
                 worker_objective=(
-                    f"Primary Objective: {state['objective']}{url_b_hint}\n"
-                    f"Your Assigned Subtask (Tab 2 · Agent-B): {subtask_b}\n\n"
-                    "Perform your assigned subtask in Browser Tab 2 and report exact findings."
+                    f"Primary Objective: {state['objective']}\n"
+                    f"Your Assigned Subtask (Agent-B · Builder): {subtask_b}\n\n"
+                    "Implement complete, high-craft code files (including standalone runnable `index.html` and React `src/App.tsx`) for Code Workspace."
+                    if coding_mode
+                    else (
+                        f"Primary Objective: {state['objective']}{url_b_hint}\n"
+                        f"Your Assigned Subtask (Tab 2 · Agent-B): {subtask_b}\n\n"
+                        "Perform your assigned subtask in Browser Tab 2 and report exact findings."
+                    )
                 ),
                 worker_index=1,
-                max_iterations=5,
-                max_correction_attempts=req_tools,
+                max_iterations=1 if coding_mode else 5,
+                max_correction_attempts=0 if coding_mode else req_tools,
             )
             save_partial_output(agent_id, "out_b", res_b)
             return res_b
 
-        log_fn(agent_id, "Launching Agent-A (Tab 1) and Agent-B (Tab 2) concurrently via LangGraph...")
+        log_fn(
+            agent_id,
+            "Launching Agent-A (Architect) and Agent-B (Builder) concurrently for Code Workspace..."
+            if coding_mode
+            else "Launching Agent-A (Tab 1) and Agent-B (Tab 2) concurrently via LangGraph...",
+        )
         res_a, res_b = await asyncio.gather(_run_a(), _run_b(), return_exceptions=True)
 
         if isinstance(res_a, BaseException):
@@ -598,6 +684,13 @@ def build_swarm_graph(
         return "combine_ab"
 
     async def combine_ab(state: SwarmGraphState) -> dict[str, Any]:
+        coding_mode = state.get("tab_mode") == "code_workspace" or _is_coding_task(state["objective"])
+        if coding_mode:
+            combined = (
+                f"### Agent-A (Architect)\n{state.get('out_a') or ''}\n\n"
+                f"### Agent-B (Builder)\n{state.get('out_b') or ''}"
+            )
+            return {"final_result": combined, "last_node": "combine_ab"}
         tab_label = "Shared Tab" if state.get("tab_mode") == "same_tab" else "Tab 1 / Tab 2"
         combined = (
             f"### Agent-A ({tab_label} · Navigator)\n{state.get('out_a') or ''}\n\n"
@@ -619,6 +712,41 @@ def build_swarm_graph(
         subtask_c = plan_c.get("subtask") or "Verify findings and synthesize final answer."
         out_a = state.get("out_a") or ""
         out_b = state.get("out_b") or ""
+        coding_mode = state.get("tab_mode") == "code_workspace" or _is_coding_task(state["objective"])
+
+        retry_note = ""
+        if int(state.get("retry_count") or 0) > 0:
+            retry_note = "\n\nNote: Previous synthesis was incomplete. Provide a complete, well-structured final response."
+
+        if coding_mode:
+            out_c = await run_worker_fn(
+                agent_id,
+                worker="Agent-C",
+                role_title="Reviewer",
+                role_instructions=(
+                    "You are the Design & Code Reviewer for PrismSpace Code Workspace. "
+                    "Synthesize Agent-A's design direction and Agent-B's implementation into complete, polished, ready-to-preview files. "
+                    "Emit complete fenced code blocks with first-line filepath comments (`<!-- filepath: index.html -->`, `// filepath: src/App.tsx`). "
+                    "Ensure `index.html` is standalone runnable in an iframe preview (using React 18 UMD + Babel or clean HTML/CSS/Tailwind). "
+                    "Do NOT use Playwright or browser tools."
+                ),
+                worker_objective=(
+                    f"Primary Objective: {state['objective']}\n"
+                    f"Your Assigned Subtask (Agent-C · Reviewer): {subtask_c}\n\n"
+                    f"## Agent-A (Architect) Design\n{out_a[:2500]}\n\n"
+                    f"## Agent-B (Builder) Code\n{out_b[:6000]}\n\n"
+                    f"Review for visual craft, responsive layout, clean contrast, and zero broken imports, then output the complete final code files.{retry_note}"
+                ),
+                worker_index=2,
+                max_iterations=1,
+                max_correction_attempts=0,
+            )
+            return {
+                "out_c": out_c,
+                "final_result": out_c,
+                "last_node": "agent_c_verify",
+                "error": None,
+            }
 
         b_state = get_browser_state_fn(agent_id)
         if state.get("tab_mode") == "same_tab":
@@ -645,10 +773,6 @@ def build_swarm_graph(
                 "If webpages were inspected, you may optionally call `browser_navigate` + `browser_screenshot` or `get_memory` "
                 "in Tab 3 to verify key details, then produce a clear, accurate final answer combining Agent-A and Agent-B's real results."
             )
-
-        retry_note = ""
-        if int(state.get("retry_count") or 0) > 0:
-            retry_note = "\n\nNote: Previous synthesis was incomplete. Provide a complete, well-structured final response."
 
         out_c = await run_worker_fn(
             agent_id,

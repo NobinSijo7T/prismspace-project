@@ -26,7 +26,7 @@ interface Tool {
 
 const tools: Tool[] = [
   {
-    icon: <ColorGenIcon size={64} glow />,
+    icon: <ColorGenIcon size={36} />,
     title: 'Color Gen',
     desc: 'Interactive color palette generator',
     action: 'color-gen',
@@ -38,7 +38,7 @@ const tools: Tool[] = [
     ]
   },
   {
-    icon: <WebScraperIcon size={64} glow />,
+    icon: <WebScraperIcon size={36} />,
     title: 'Web Scraper',
     desc: 'Paste a link and export clean JSON or CSV',
     action: 'web-scraper',
@@ -50,7 +50,7 @@ const tools: Tool[] = [
     ]
   },
   {
-    icon: <PomodoroIcon size={64} glow />,
+    icon: <PomodoroIcon size={36} />,
     title: 'Pomodoro Timer',
     desc: 'Animated focus countdown with Number Flow',
     action: 'pomodoro-timer',
@@ -62,7 +62,7 @@ const tools: Tool[] = [
     ]
   },
   {
-    icon: <SQLIcon size={64} glow />,
+    icon: <SQLIcon size={36} />,
     title: 'SQL Playground',
     desc: 'In-browser SQLite editor powered by WASM',
     action: 'sql-playground',
@@ -74,7 +74,7 @@ const tools: Tool[] = [
     ]
   },
   {
-    icon: <BookmarkIcon size={64} glow />,
+    icon: <BookmarkIcon size={36} />,
     title: 'Bookmark Manager',
     desc: 'Save, tag, search, import, export, and track visits',
     href: '/dev-space/bookmark-canvas',
@@ -86,7 +86,7 @@ const tools: Tool[] = [
     ]
   },
   {
-    icon: <AgentSwarmIcon size={64} glow />,
+    icon: <AgentSwarmIcon size={36} />,
     title: 'Agent Swarm',
     desc: 'Orchestrate multiple AI agents on a single task',
     action: 'agent-swarm',
@@ -206,13 +206,12 @@ export function DevSpace({ onToolAction }: DevSpaceProps) {
               key={index}
               className="w-full flex justify-center"
               variants={cardVariants}
-              layout
-              whileHover={{ y: -4 }}
-              transition={{ type: 'spring', stiffness: 320, damping: 28 }}
+              whileTap={{ scale: 0.985 }}
+              transition={{ type: 'spring', stiffness: 420, damping: 28 }}
             >
               <Link
                 href={tool.href}
-                className="block w-full rounded-[20px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00df81]"
+                className="block w-full rounded-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00df81]"
                 aria-label={`Open ${tool.title}`}
               >
                 {card}
@@ -224,12 +223,10 @@ export function DevSpace({ onToolAction }: DevSpaceProps) {
               type="button"
               onClick={() => handleCardClick(tool)}
               aria-label={`Open ${tool.title}`}
-              className="cursor-pointer w-full flex justify-center border-0 bg-transparent p-0 text-left rounded-[20px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00df81]"
+              className="cursor-pointer w-full flex justify-center border-0 bg-transparent p-0 text-left rounded-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00df81]"
               variants={cardVariants}
-              layout
-              whileHover={{ y: -4 }}
               whileTap={{ scale: 0.985 }}
-              transition={{ type: 'spring', stiffness: 320, damping: 28 }}
+              transition={{ type: 'spring', stiffness: 420, damping: 28 }}
             >
               {card}
             </motion.button>

@@ -648,16 +648,29 @@ def _build_system_prompt(worker_role: Optional[str] = None) -> str:
                     base += "- Maintain a knowledge base that grows over time\n"
                     base += "- Recall facts without re-fetching them from external sources\n"
                 elif name == "browser":
-                    base += "\n**Browser MCP (Playwright Headless Chromium) is ACTIVE**\n"
-                    base += "You have a real Chromium browser with isolated per-agent contexts & live cursor streaming:\n"
-                    base += "- `browser_navigate(url)` — Open a URL in this agent's browser tab and capture a live viewport frame\n"
-                    base += "- `browser_click(selector?, text?, x?, y?)` — Click an element by CSS selector, visible text, or coordinates\n"
-                    base += "- `browser_type(selector, text, submit?)` — Focus an input, type text, and optionally press Enter\n"
-                    base += "- `browser_scroll(direction, amount?)` — Scroll `down` or `up` by pixel amount\n"
-                    base += "- `browser_extract(selector?, include_links?)` — Extract page title, headings, links, and visible text\n"
-                    base += "- `browser_screenshot(full_page?)` — Capture a fresh screenshot of the current page\n"
-                    base += "- `browser_close()` — Close this agent's browser tab when finished\n"
-                    base += "Tip: When asked to search or research a topic without an explicit URL, navigate via `browser_navigate` to `https://duckduckgo.com/?q=<query>` or the relevant official website/docs URL, then call `browser_extract`.\n"
+                    is_code_worker = bool(
+                        worker_role
+                        and any(k in worker_role.lower() for k in ("architect", "builder", "reviewer", "code workspace"))
+                    )
+                    if is_code_worker:
+                        base += (
+                            "\n**Code Workspace Mode is ACTIVE**\n"
+                            "You are designing/building code for the built-in PrismSpace Code Workspace. "
+                            "Do NOT invoke `browser_navigate` or DuckDuckGo web search for this coding task. "
+                            "Return clean, complete code inside fenced code blocks with first-line filepath comments "
+                            "(e.g. `<!-- filepath: index.html -->`, `// filepath: src/App.tsx`).\n"
+                        )
+                    else:
+                        base += "\n**Browser MCP (Playwright Headless Chromium) is ACTIVE**\n"
+                        base += "You have a real Chromium browser with isolated per-agent contexts & live cursor streaming:\n"
+                        base += "- `browser_navigate(url)` — Open a URL in this agent's browser tab and capture a live viewport frame\n"
+                        base += "- `browser_click(selector?, text?, x?, y?)` — Click an element by CSS selector, visible text, or coordinates\n"
+                        base += "- `browser_type(selector, text, submit?)` — Focus an input, type text, and optionally press Enter\n"
+                        base += "- `browser_scroll(direction, amount?)` — Scroll `down` or `up` by pixel amount\n"
+                        base += "- `browser_extract(selector?, include_links?)` — Extract page title, headings, links, and visible text\n"
+                        base += "- `browser_screenshot(full_page?)` — Capture a fresh screenshot of the current page\n"
+                        base += "- `browser_close()` — Close this agent's browser tab when finished\n"
+                        base += "Tip: When asked to search or research a topic without an explicit URL, navigate via `browser_navigate` to `https://duckduckgo.com/?q=<query>` or the relevant official website/docs URL, then call `browser_extract`.\n"
 
 
                 base += "\n"
@@ -2854,13 +2867,14 @@ async def _execute_swarm_graph(
         a["semantic_plan"] = semantic_plan
         sub_agents = [f"Agent-{chr(65+i)}" for i in range(max_agents)]
         a["selected_agents"] = sub_agents
-        init_browser_session(
-            aid,
-            max_agents=max_agents,
-            tab_mode=tab_mode,
-            tab_reason=tab_reason,
-            semantic_plan=semantic_plan,
-        )
+        if tab_mode != "code_workspace":
+            init_browser_session(
+                aid,
+                max_agents=max_agents,
+                tab_mode=tab_mode,
+                tab_reason=tab_reason,
+                semantic_plan=semantic_plan,
+            )
         assignments_by_worker = {
             item["worker"]: item for item in semantic_plan.get("assignments", [])
         }
@@ -2872,6 +2886,17 @@ async def _execute_swarm_graph(
         save_run_record(a)
 
     async def _run_single_fn(aid: str) -> str:
+        from langgraph_swarm import _is_coding_task
+
+        is_code = _is_coding_task(request.objective)
+        role_hint = (
+            "You are the Lead Builder for the built-in PrismSpace Code Workspace. "
+            "Write complete, clean code blocks with filepath comments (including standalone runnable `index.html` and React `src/App.tsx`). "
+            "Do NOT invoke `browser_navigate` or DuckDuckGo search."
+            if is_code
+            else None
+        )
+        sys_prompt = _build_system_prompt(role_hint) if role_hint else None
         _log(aid, f"Sending prompt to {request.provider}/{request.model}...")
         res = await _call_llm_provider(
             request.provider,
@@ -2879,9 +2904,18 @@ async def _execute_swarm_graph(
             request.objective,
             request.chat_history,
             api_key=request.api_key,
+            system_prompt=sys_prompt,
         )
         _log(aid, f"Received response from {request.provider} ({len(res)} chars)")
-        return await _tool_use_loop(aid, res, request, worker="Agent-A")
+        return await _tool_use_loop(
+            aid,
+            res,
+            request,
+            worker="Agent-A",
+            system_prompt=sys_prompt,
+            max_iterations=1 if is_code else 10,
+            max_correction_attempts=0 if is_code else 1,
+        )
 
     async def _run_worker_fn(
         aid: str,
@@ -3371,6 +3405,19 @@ async def delete_agent(agent_id: str):
     return {"ok": True}
 
 
+@app.get("/api/agents/{agent_id}/logs/snapshot")
+async def get_logs_snapshot(agent_id: str, since: int = 0):
+    """Return current log lines immediately as JSON (fast initial load & fallback)."""
+    if agent_id not in _agents:
+        raise HTTPException(status_code=404, detail="Agent not found")
+    lines = _logs.get(agent_id, [])
+    safe_since = max(0, since)
+    entries = [{"index": idx, "line": line} for idx, line in enumerate(lines[safe_since:], start=safe_since)]
+    status = _agents.get(agent_id, {}).get("status", "")
+    done = status in ("completed", "failed", "cancelled")
+    return {"entries": entries, "next_index": len(lines), "done": done, "status": status}
+
+
 @app.get("/api/agents/{agent_id}/logs")
 async def stream_logs(agent_id: str, since: int = 0):
     """
@@ -3381,14 +3428,22 @@ async def stream_logs(agent_id: str, since: int = 0):
         raise HTTPException(status_code=404, detail="Agent not found")
 
     async def _event_generator() -> AsyncGenerator[str, None]:
-        cursor = since
+        cursor = max(0, since)
+        idle_ticks = 0
+        yield ": connected\n\n"
         while True:
             lines = _logs.get(agent_id, [])
             if cursor < len(lines):
+                idle_ticks = 0
                 for line in lines[cursor:]:
                     data = json.dumps({"line": line, "index": cursor})
                     yield f"data: {data}\n\n"
                     cursor += 1
+            else:
+                idle_ticks += 1
+                if idle_ticks >= 20:
+                    idle_ticks = 0
+                    yield ": keepalive\n\n"
 
             agent = _agents.get(agent_id, {})
             if agent.get("status") in ("completed", "failed", "cancelled"):
@@ -3401,7 +3456,9 @@ async def stream_logs(agent_id: str, since: int = 0):
         _event_generator(),
         media_type="text/event-stream",
         headers={
-            "Cache-Control": "no-cache",
+            "Cache-Control": "no-cache, no-transform",
+            "Connection": "keep-alive",
+            "Content-Encoding": "none",
             "X-Accel-Buffering": "no",
         },
     )

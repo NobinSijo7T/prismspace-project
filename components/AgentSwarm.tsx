@@ -339,7 +339,7 @@ import {
 import { Toaster } from 'react-hot-toast';
 import toast from 'react-hot-toast';
 import { AgentCard } from './AgentCard';
-import { CodeWorkspace } from './CodeWorkspace';
+import { CodeWorkspace, extractWorkspaceFilesFromMarkdown, type WorkspaceFile } from './CodeWorkspace';
 import GridLoader from '@/components/ui/smoothui/grid-loader';
 import { SwarmDagGraph } from './SwarmDagGraph';
 import { SwarmBrowserWindow } from './SwarmBrowserWindow';
@@ -675,19 +675,23 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
     }
   }, []);
 
+  const [workspaceFiles, setWorkspaceFiles] = useState<WorkspaceFile[] | null>(null);
+  const [workspaceSyncKey, setWorkspaceSyncKey] = useState(0);
+  const launchedFromWorkspaceRef = useRef(false);
+  const syncedRunIdsRef = useRef<Set<string>>(new Set());
+
   useEffect(() => {
     const handleOpenSwarm = (e: Event) => {
       const customEvent = e as CustomEvent<{ query?: string; model?: string; provider?: string }>;
-      if (customEvent.detail?.query) {
-        setObjective(customEvent.detail.query);
-        if (/\b(code|coding|component|react|next\.js|typescript|javascript|html|css|bug|feature|implement|build)\b/i.test(customEvent.detail.query)) {
-          setActiveView('workspace');
-        }
+      const q = customEvent.detail?.query || '';
+      const isCodePrompt = /\b(code|coding|component|react|next\.?js|typescript|javascript|html|css|landing\s*page|website|design|bug|feature|implement|build|create)\b/i.test(q);
+      if (q) {
+        setObjective(q);
       }
       if (customEvent.detail?.model) {
         handleModelChange(customEvent.detail.model, customEvent.detail.provider);
       }
-      setActiveView('launch');
+      setActiveView(isCodePrompt ? 'workspace' : 'launch');
     };
 
     const handleModelUpdatedFromExternal = (e: Event) => {
@@ -1035,6 +1039,7 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
         }
 
         setSelectedId(agent.id);
+        setLogReconnectKey((k) => k + 1);
         setActiveView('runs');
         await refresh();
         toast.success(
@@ -1057,6 +1062,8 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
     return () => clearInterval(interval);
   }, [refresh]);
 
+  const [logReconnectKey, setLogReconnectKey] = useState(0);
+
   // ── Log streaming ─────────────────────────────────────────────────────────
   useEffect(() => {
     cleanupLogStream.current?.();
@@ -1068,11 +1075,13 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
     }
 
     setLogLines([]);
+    const lineBuffer: string[] = [];
 
     const stop = streamAgentLogs(
       selectedId,
-      (line) => {
-        setLogLines((prev) => [...prev, line]);
+      (line, index) => {
+        lineBuffer[index] = line;
+        setLogLines(lineBuffer.filter((v) => v !== undefined));
       },
       () => {},
     );
@@ -1082,8 +1091,7 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
       stop();
       cleanupLogStream.current = null;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedId]);
+  }, [selectedId, logReconnectKey]);
 
   // Auto-scroll logs
   useEffect(() => {
@@ -1375,11 +1383,24 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
       const justFinished = !!prev && prev.id === selectedAgent.id && !isTerminal(prev.status);
 
       if (isTerminal(selectedAgent.status) && selectedAgent.result && (switchedAgent || justFinished)) {
+        const extracted = extractWorkspaceFilesFromMarkdown(selectedAgent.result);
+        if (extracted.length > 0 && !syncedRunIdsRef.current.has(selectedAgent.id)) {
+          syncedRunIdsRef.current.add(selectedAgent.id);
+          setWorkspaceFiles(extracted);
+          setWorkspaceSyncKey((k) => k + 1);
+          if (justFinished && launchedFromWorkspaceRef.current) {
+            launchedFromWorkspaceRef.current = false;
+            setActiveView('workspace');
+            toast.success('Generated code loaded into Code Workspace');
+            prevSelectedStatusRef.current = { id: selectedAgent.id, status: selectedAgent.status };
+            return;
+          }
+        }
         setInspectorTab('output');
       } else if (switchedAgent && !isTerminal(selectedAgent.status)) {
-        const looksBrowserTask = /browser|playwright|navigate|http|https|website|url|scrape|click|search|web|research|serp|visit|open/i.test(
-          selectedAgent.objective,
-        );
+        const looksBrowserTask =
+          /(https?:\/\/|www\.|\b(browser|playwright|navigate|scrape|crawl|search)\b)/i.test(selectedAgent.objective) &&
+          !/\b(react|landing\s*page|html|css|component|frontend|website)\b/i.test(selectedAgent.objective);
         setInspectorTab(looksBrowserTask ? 'browser' : 'dag');
       }
 
@@ -2125,10 +2146,15 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
           <CodeWorkspace
             objective={objective}
             onObjectiveChange={setObjective}
-            onRunMission={() => handleLaunch(undefined)}
+            onRunMission={() => {
+              launchedFromWorkspaceRef.current = true;
+              handleLaunch(undefined);
+            }}
             onClose={() => setActiveView('launch')}
             onOpenSettings={() => setActiveView('settings')}
-            githubConfigured={mcpTokens.some((token) => /github/i.test(token.key) && token.configured)}
+            githubConfigured={isGithubConnected || mcpTokens.some((token) => /github/i.test(token.key) && token.configured)}
+            workspaceFiles={workspaceFiles}
+            workspaceSyncKey={workspaceSyncKey}
           />
         </div>
 
@@ -2591,26 +2617,45 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
                               <Sparkles className="size-4" style={{ color: 'var(--prism-primary)' }} />
                               <h3 className="text-base font-semibold text-white">Final Output</h3>
                             </div>
-                            {selectedAgent.result && (
-                              <motion.button
-                                type="button"
-                                onClick={() => {
-                                  navigator.clipboard.writeText(selectedAgent.result ?? '');
-                                  toast.success('Output copied to clipboard');
-                                }}
-                                className="inline-flex h-8 items-center gap-2 rounded-lg px-3 text-xs font-semibold"
-                                style={{
-                                  border: '1px solid var(--prism-border-card)',
-                                  background: 'var(--prism-card)',
-                                  color: 'var(--prism-muted)',
-                                }}
-                                whileHover={{ borderColor: 'rgba(0,223,129,0.3)', color: '#fff' }}
-                                whileTap={{ scale: 0.95 }}
-                              >
-                                <Clipboard className="size-3.5" />
-                                Copy
-                              </motion.button>
-                            )}
+                            {selectedAgent.result && (() => {
+                              const extracted = extractWorkspaceFilesFromMarkdown(selectedAgent.result);
+                              return (
+                                <div className="flex items-center gap-2">
+                                  {extracted.length > 0 && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setWorkspaceFiles(extracted);
+                                        setWorkspaceSyncKey((k) => k + 1);
+                                        setActiveView('workspace');
+                                      }}
+                                      className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#00df81] px-3 text-xs font-semibold text-[#06190e] transition-opacity hover:opacity-90 cursor-pointer"
+                                    >
+                                      <Code2 className="size-3.5" />
+                                      Open in Workspace ({extracted.length})
+                                    </button>
+                                  )}
+                                  <motion.button
+                                    type="button"
+                                    onClick={() => {
+                                      navigator.clipboard.writeText(selectedAgent.result ?? '');
+                                      toast.success('Output copied to clipboard');
+                                    }}
+                                    className="inline-flex h-8 items-center gap-2 rounded-lg px-3 text-xs font-semibold"
+                                    style={{
+                                      border: '1px solid var(--prism-border-card)',
+                                      background: 'var(--prism-card)',
+                                      color: 'var(--prism-muted)',
+                                    }}
+                                    whileHover={{ borderColor: 'rgba(0,223,129,0.3)', color: '#fff' }}
+                                    whileTap={{ scale: 0.95 }}
+                                  >
+                                    <Clipboard className="size-3.5" />
+                                    Copy
+                                  </motion.button>
+                                </div>
+                              );
+                            })()}
                           </div>
                           {selectedAgent.result ? (
                             <article
