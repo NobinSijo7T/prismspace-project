@@ -696,7 +696,7 @@ def build_swarm_graph(
                     )
                 ),
                 worker_index=0,
-                max_iterations=4 if coding_mode else 8,
+                max_iterations=6 if coding_mode else 8,
                 max_correction_attempts=0 if coding_mode else req_tools,
             )
             save_partial_output(agent_id, "out_a", res_a)
@@ -795,7 +795,8 @@ def build_swarm_graph(
             if isinstance(res_b, BaseException):
                 raise res_b
             if isinstance(res_c, BaseException):
-                raise res_c
+                log_fn(agent_id, f"⚠️ Agent-C failed ({res_c}); continuing with Agent-A and Agent-B outputs.")
+                res_c = ""
             clear_partial_outputs(agent_id)
             return {"out_a": res_a, "out_b": res_b, "out_c": res_c, "last_node": "parallel_agents_ab", "error": None}
 

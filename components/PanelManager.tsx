@@ -117,41 +117,42 @@ const panelConfigs: Record<PanelType, PanelConfig> = {
   },
 };
 
-// Critically-damped / springy Apple-style physics for window transitions:
-// Enter uses an energetic, smooth spring; exit smoothly retracts along the same path.
-const windowSpring = {
+// Critically-damped Apple-style fluid curve & spring — zero overshoot, zero blink.
+// Same spatial axis and curve for both opening and closing so motion feels continuous.
+const FLUID_EASE = [0.32, 0.72, 0, 1] as [number, number, number, number];
+
+const windowOpenSpring = {
   type: 'spring' as const,
-  stiffness: 340,
-  damping: 24,
-  mass: 0.8,
+  bounce: 0,
+  duration: 0.4,
 };
 
 const windowExitTransition = {
-  duration: 0.18,
-  ease: [0.32, 0, 0.67, 0] as [number, number, number, number],
+  duration: 0.26,
+  ease: FLUID_EASE,
 };
 
 // Animation variants for panel positions — enter and exit along the exact same spatial axis
 const getPanelVariants = (targetOpacity: number) => ({
   left: {
-    initial: { x: '-100%', opacity: 0, scale: 0.98 },
-    animate: { x: 0, opacity: targetOpacity, scale: 1, transition: windowSpring },
-    exit: { x: '-100%', opacity: 0, scale: 0.98, transition: windowExitTransition },
+    initial: { x: '-100%', opacity: 0.001 },
+    animate: { x: 0, opacity: targetOpacity, transition: windowOpenSpring },
+    exit: { x: '-100%', opacity: 0.001, transition: windowExitTransition },
   },
   right: {
-    initial: { x: '100%', opacity: 0, scale: 0.98 },
-    animate: { x: 0, opacity: targetOpacity, scale: 1, transition: windowSpring },
-    exit: { x: '100%', opacity: 0, scale: 0.98, transition: windowExitTransition },
+    initial: { x: '100%', opacity: 0.001 },
+    animate: { x: 0, opacity: targetOpacity, transition: windowOpenSpring },
+    exit: { x: '100%', opacity: 0.001, transition: windowExitTransition },
   },
   full: {
-    initial: { scale: 0.93, opacity: 0 },
-    animate: { scale: 1, opacity: targetOpacity, transition: windowSpring },
-    exit: { scale: 0.95, opacity: 0, transition: windowExitTransition },
+    initial: { scale: 0.985, opacity: 0.001 },
+    animate: { scale: 1, opacity: targetOpacity, transition: windowOpenSpring },
+    exit: { scale: 0.985, opacity: 0.001, transition: windowExitTransition },
   },
   center: {
-    initial: { scale: 0.92, opacity: 0, y: 20 },
-    animate: { scale: 1, opacity: targetOpacity, y: 0, transition: windowSpring },
-    exit: { scale: 0.95, opacity: 0, y: 14, transition: windowExitTransition },
+    initial: { scale: 0.965, opacity: 0.001, y: 14 },
+    animate: { scale: 1, opacity: targetOpacity, y: 0, transition: windowOpenSpring },
+    exit: { scale: 0.97, opacity: 0.001, y: 10, transition: windowExitTransition },
   },
 });
 
@@ -218,14 +219,14 @@ export function PanelManager({ activePanel, onClose }: PanelManagerProps) {
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+            transition={{ duration: 0.28, ease: FLUID_EASE }}
             onClick={onClose}
           />
         )}
       </AnimatePresence>
 
-      {/* Window container — direct keyed motion.div children of AnimatePresence (no Fragment wrapper) */}
-      <AnimatePresence mode="wait">
+      {/* Window container — concurrent AnimatePresence avoids blank blink when switching panels */}
+      <AnimatePresence>
         {activePanel && config && variants && (
           config.position === 'center' ? (
             <motion.div
@@ -238,7 +239,7 @@ export function PanelManager({ activePanel, onClose }: PanelManagerProps) {
               className="fixed inset-0 z-[1001] flex items-center justify-center p-2 sm:p-3 pointer-events-none"
               style={{
                 willChange: 'transform, opacity',
-                transform: 'translateZ(0)',
+                transform: 'translate3d(0, 0, 0)',
                 backfaceVisibility: 'hidden',
                 WebkitBackfaceVisibility: 'hidden',
               }}
@@ -247,15 +248,16 @@ export function PanelManager({ activePanel, onClose }: PanelManagerProps) {
               exit={variants.exit}
             >
               <div
-                className="pointer-events-auto relative flex flex-col w-full rounded-2xl overflow-hidden shadow-2xl border backdrop-blur-2xl"
+                className="pointer-events-auto relative flex flex-col w-full rounded-2xl overflow-hidden shadow-2xl border"
                 style={{
                   maxWidth: config.maxWidth || '1600px',
                   width: '98vw',
                   height: config.maxHeight || '95vh',
                   maxHeight: '96vh',
-                  background: `rgba(18, 20, 26, ${Math.max(0.86, opacity / 100)})`,
+                  background: `rgba(18, 20, 26, ${Math.max(0.92, opacity / 100)})`,
                   borderColor: 'rgba(255, 255, 255, 0.12)',
                   boxShadow: '0 24px 80px rgba(0, 0, 0, 0.78), inset 0 1px 0 rgba(255, 255, 255, 0.08)',
+                  contain: 'layout paint style',
                 }}
                 onClick={(e) => e.stopPropagation()}
               >
@@ -296,9 +298,10 @@ export function PanelManager({ activePanel, onClose }: PanelManagerProps) {
                 borderColor: 'rgba(255, 255, 255, 0.08)',
                 boxShadow: '0 0 80px rgba(0, 0, 0, 0.7), inset 0 1px 0 rgba(255, 255, 255, 0.04)',
                 willChange: 'transform, opacity',
-                transform: 'translateZ(0)',
+                transform: 'translate3d(0, 0, 0)',
                 backfaceVisibility: 'hidden',
                 WebkitBackfaceVisibility: 'hidden',
+                contain: 'layout paint style',
               }}
               initial={variants.initial}
               animate={variants.animate}

@@ -1265,17 +1265,19 @@ _TOOL_CALL_RE = re.compile(
 
 
 def _parse_tool_json_tolerant(raw: str) -> Optional[dict]:
-    """Parse tool-call JSON strictly, or recover unescaped quotes inside string args."""
+    """Parse tool-call JSON strictly, or recover unescaped quotes/newlines inside string args."""
     candidate = (raw or "").strip()
     if not candidate:
         return None
-    try:
-        obj = json.loads(candidate)
-        return obj if isinstance(obj, dict) and "tool" in obj else None
-    except json.JSONDecodeError:
-        pass
+    for strict_flag in (True, False):
+        try:
+            obj = json.loads(candidate, strict=strict_flag)
+            if isinstance(obj, dict) and "tool" in obj:
+                return obj
+        except json.JSONDecodeError:
+            pass
 
-    # Recover truncated / extra-brace JSON first
+    # Recover balanced or truncated JSON object
     start = candidate.find("{")
     if start >= 0:
         snippet = candidate[start:]
@@ -1295,19 +1297,22 @@ def _parse_tool_json_tolerant(raw: str) -> Optional[dict]:
                 elif ch == "}":
                     depth -= 1
                     if depth == 0:
-                        try:
-                            obj = json.loads(snippet[: idx + 1])
-                            if isinstance(obj, dict) and "tool" in obj:
-                                return obj
-                        except json.JSONDecodeError:
-                            break
+                        for strict_flag in (True, False):
+                            try:
+                                obj = json.loads(snippet[: idx + 1], strict=strict_flag)
+                                if isinstance(obj, dict) and "tool" in obj:
+                                    return obj
+                            except json.JSONDecodeError:
+                                pass
+                        break
         if depth > 0:
-            try:
-                obj = json.loads(snippet + ("}" * depth))
-                if isinstance(obj, dict) and "tool" in obj:
-                    return obj
-            except json.JSONDecodeError:
-                pass
+            for strict_flag in (True, False):
+                try:
+                    obj = json.loads(snippet + ("}" * depth), strict=strict_flag)
+                    if isinstance(obj, dict) and "tool" in obj:
+                        return obj
+                except json.JSONDecodeError:
+                    pass
 
     # Recover unescaped quotes inside {"tool": "...", "arguments": {"path": "...", "content": "..."}} or {"command": "..."}
     tool_m = re.search(r'"tool"\s*:\s*"([A-Za-z0-9_.-]+)"', candidate)
@@ -1316,9 +1321,14 @@ def _parse_tool_json_tolerant(raw: str) -> Optional[dict]:
     tool_name = tool_m.group(1)
 
     path_m = re.search(r'"path"\s*:\s*"([^"\r\n]+)"', candidate)
-    content_m = re.search(r'"content"\s*:\s*"([\s\S]*)"\s*\}\s*\}?\s*$', candidate)
-    if path_m and content_m:
-        raw_content = content_m.group(1)
+    content_key_m = re.search(r'"content"\s*:\s*"', candidate)
+    if path_m and content_key_m:
+        rest = candidate[content_key_m.end():]
+        # Stop at the structural closing quote before `, "<key>":` or `}` rather than greedily eating trailing JSON
+        end_m = re.search(r'(?<!\\)"\s*(?:,\s*"[A-Za-z_][A-Za-z0-9_]*"\s*:|\}(?:\s*\})*)\s*$', rest)
+        if not end_m:
+            end_m = re.search(r'(?<!\\)"\s*(?:,\s*"[A-Za-z_][A-Za-z0-9_]*"\s*:|\}\s*\})', rest)
+        raw_content = rest[: end_m.start()] if end_m else re.sub(r'"\s*\}\s*\}?\s*$', '', rest)
         # Decode standard JSON string escapes cleanly even when inner quotes were unescaped
         decoded_content = (
             raw_content.replace("\\\\", "\x00BSLASH\x00")
@@ -1379,13 +1389,40 @@ def _parse_tool_calls(text: str) -> list[dict]:
             _add(obj)
 
     # ------------------------------------------------------------------
-    # Strategy 2: bare JSON objects anywhere in the text
+    # Strategy 2: balanced bare JSON objects anywhere in the text
     # ------------------------------------------------------------------
     if not calls:
-        for m in re.finditer(r'\{[\s\S]*\}', text):
-            obj = _parse_tool_json_tolerant(m.group())
+        pos = 0
+        n_text = len(text)
+        while pos < n_text:
+            brace_start = text.find("{", pos)
+            if brace_start < 0:
+                break
+            depth = 0
+            in_str = False
+            esc = False
+            end_pos = -1
+            for idx in range(brace_start, n_text):
+                ch = text[idx]
+                if esc:
+                    esc = False
+                elif ch == "\\" and in_str:
+                    esc = True
+                elif ch == '"':
+                    in_str = not in_str
+                elif not in_str:
+                    if ch == "{":
+                        depth += 1
+                    elif ch == "}":
+                        depth -= 1
+                        if depth == 0:
+                            end_pos = idx + 1
+                            break
+            chunk = text[brace_start:end_pos] if end_pos > 0 else text[brace_start:]
+            obj = _parse_tool_json_tolerant(chunk)
             if obj is not None and "arguments" in obj:
                 _add(obj)
+            pos = end_pos if end_pos > 0 else brace_start + 1
 
     # ------------------------------------------------------------------
     # Strategy 3: XML-style <tool_call> blocks
@@ -1483,6 +1520,15 @@ def _exec_write_file(args: dict) -> str:
     try:
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(content, encoding="utf-8")
+        if p.suffix.lower() == ".py":
+            try:
+                compile(content, str(p), "exec")
+            except SyntaxError as syn_exc:
+                return (
+                    f"Wrote {len(content)} chars to '{p}', but Python SyntaxError detected at line "
+                    f"{syn_exc.lineno}: {syn_exc.msg} ({(syn_exc.text or '').strip()}). "
+                    f"Fix the syntax with `write_file` before running `terminal`."
+                )
         return f"Successfully wrote {len(content)} chars to '{p}'"
     except OSError as exc:
         return f"Error writing '{raw_path}': {exc}"
@@ -3286,29 +3332,71 @@ async def _run_worker_react(
     )
     _log(agent_id, f"🤖 [{worker}] ({role_title}) starting on {w_prov}/{w_model}...")
 
-    initial = await _call_llm_provider(
-        w_prov,
-        w_model,
-        worker_objective,
-        request.chat_history,
-        api_key=w_key,
-        system_prompt=system_prompt,
-    )
-    _log(agent_id, f"[{worker}] Received initial response ({len(initial)} chars)")
+    try:
+        initial = await _call_llm_provider(
+            w_prov,
+            w_model,
+            worker_objective,
+            request.chat_history,
+            api_key=w_key,
+            system_prompt=system_prompt,
+        )
+        _log(agent_id, f"[{worker}] Received initial response ({len(initial)} chars)")
 
-    output = await _tool_use_loop(
-        agent_id,
-        initial,
-        request,
-        max_iterations=max_iterations,
-        max_correction_attempts=max_correction_attempts,
-        worker=worker,
-        system_prompt=system_prompt,
-        provider_override=w_prov,
-        model_override=w_model,
-        api_key_override=w_key,
-        objective_override=worker_objective,
-    )
+        output = await _tool_use_loop(
+            agent_id,
+            initial,
+            request,
+            max_iterations=max_iterations,
+            max_correction_attempts=max_correction_attempts,
+            worker=worker,
+            system_prompt=system_prompt,
+            provider_override=w_prov,
+            model_override=w_model,
+            api_key_override=w_key,
+            objective_override=worker_objective,
+        )
+    except Exception as worker_exc:
+        primary_prov = request.provider.lower()
+        primary_model = request.model
+        if (w_prov, w_model) != (primary_prov, primary_model):
+            _log(
+                agent_id,
+                f"⚠️ [{worker}] {w_prov}/{w_model} failed ({str(worker_exc)[:160]}); "
+                f"falling back to primary {primary_prov}/{primary_model}...",
+            )
+            w_prov, w_model, w_key = primary_prov, primary_model, request.api_key
+            fallback_prompt = _build_system_prompt(
+                f"You are **{worker} ({role_title})** inside a {request.max_agents}-agent PrismSpace swarm.\n"
+                f"{role_instructions}",
+                objective=request.objective,
+                selected_skills=request.selected_skills,
+                compact=(w_prov == "groq"),
+            )
+            initial = await _call_llm_provider(
+                w_prov,
+                w_model,
+                worker_objective,
+                request.chat_history,
+                api_key=w_key,
+                system_prompt=fallback_prompt,
+            )
+            _log(agent_id, f"[{worker}] Received fallback response ({len(initial)} chars)")
+            output = await _tool_use_loop(
+                agent_id,
+                initial,
+                request,
+                max_iterations=max_iterations,
+                max_correction_attempts=max_correction_attempts,
+                worker=worker,
+                system_prompt=fallback_prompt,
+                provider_override=w_prov,
+                model_override=w_model,
+                api_key_override=w_key,
+                objective_override=worker_objective,
+            )
+        else:
+            raise
 
     if ws_enabled:
         # Safety net: if a coding worker emitted code blocks instead of calling workspace_write_file, sync them into Workspace

@@ -801,18 +801,28 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
   const launchedFromWorkspaceRef = useRef(false);
   const syncedRunIdsRef = useRef<Set<string>>(new Set());
 
+  const isPdfGenerationPrompt = useCallback((text?: string | null): boolean => {
+    return /\b(pdf|reportlab|pypdf|fpdf|weasyprint)\b|\.pdf\b/i.test(text || '');
+  }, []);
+
   useEffect(() => {
     const handleOpenSwarm = (e: Event) => {
       const customEvent = e as CustomEvent<{ query?: string; model?: string; provider?: string }>;
       const q = customEvent.detail?.query || '';
-      const isCodePrompt = /\b(code|coding|component|react|next\.?js|typescript|javascript|html|css|landing\s*page|website|design|bug|feature|implement|build|create)\b/i.test(q);
+      const isPdfPrompt = isPdfGenerationPrompt(q);
+      const isCodePrompt =
+        !isPdfPrompt &&
+        /\b(code|coding|component|react|next\.?js|typescript|javascript|html|css|landing\s*page|website|design|bug|feature|implement|build|create)\b/i.test(q);
       if (q) {
         setObjective(q);
       }
       if (customEvent.detail?.model) {
         handleModelChange(customEvent.detail.model, customEvent.detail.provider);
       }
-      if (isCodePrompt) {
+      if (isPdfPrompt) {
+        setActiveView('runs');
+        setInspectorTab('logs');
+      } else if (isCodePrompt) {
         setActiveView('runs');
         setInspectorTab('workspace');
       } else {
@@ -1377,6 +1387,9 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
       setObjective('');
       setSelectedId(agent.id);
       setActiveView('runs');
+      if (isPdfGenerationPrompt(trimmedObjective)) {
+        setInspectorTab('logs');
+      }
       await refresh();
     } catch (error) {
       console.error('Failed to launch swarm:', error);
@@ -1602,14 +1615,15 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
   const autoSwitchedWorkspaceRef = useRef<string | null>(null);
 
   const isCodeModeForRun = useCallback((agent: SwarmAgent): boolean => {
-    if (agent.semantic_plan?.tab_mode === 'code_workspace') return true;
     const obj = agent.objective || '';
+    if (isPdfGenerationPrompt(obj)) return false;
+    if (agent.semantic_plan?.tab_mode === 'code_workspace') return true;
     const looksCoding = /\b(react(?:\.?js)?|next\.?js|html|css|landing\s*page|website|web\s*app|portfolio|python|java|c\+\+|cpp|javascript|typescript|program|script|algorithm|bug|debug|fix\s+code|build\s+a\s+(?:site|page|app|game|tool))\b/i.test(obj);
-    const needsBrowser = /(https?:\/\/|www\.|\b(browser|playwright|scrape|crawl|fetch|search\s+the\s+web|google\s+drive|gmail|github\s+repo)\b)/i.test(obj);
+    const needsBrowser = /(https?:\/\/|www\.|\b(browser|playwright|scrape|crawl|fetch|search\s+the\s+web|google\s+drive|gmail|github\s+repo|pdf)\b)/i.test(obj);
     return looksCoding && !needsBrowser;
-  }, []);
+  }, [isPdfGenerationPrompt]);
 
-  // Auto-switch the inspector from Pipeline to Output/Workspace when a run finishes
+  // Auto-switch the inspector from Pipeline to Logs/Output/Workspace when a run starts or finishes
   useEffect(() => {
     const prev = prevSelectedStatusRef.current;
     if (!selectedAgent) {
@@ -1621,6 +1635,13 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
     if (changed) {
       const switchedAgent = prev?.id !== selectedAgent.id;
       const justFinished = !!prev && prev.id === selectedAgent.id && !isTerminal(prev.status);
+      const isPdfRun = isPdfGenerationPrompt(selectedAgent.objective);
+
+      if (isPdfRun && (switchedAgent || justFinished || !isTerminal(selectedAgent.status))) {
+        setInspectorTab('logs');
+        prevSelectedStatusRef.current = { id: selectedAgent.id, status: selectedAgent.status };
+        return;
+      }
 
       if (isTerminal(selectedAgent.status) && selectedAgent.result && (switchedAgent || justFinished)) {
         const extracted = extractWorkspaceFilesFromMarkdown(selectedAgent.result);
@@ -1857,7 +1878,7 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
                   <motion.div
                     layoutId="swarm-tab-pill"
                     className="absolute inset-0 rounded-[10px] bg-white/[0.12] shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]"
-                    transition={{ type: 'spring', stiffness: 460, damping: 36 }}
+                    transition={{ type: 'spring', bounce: 0, duration: 0.34 }}
                   />
                 )}
                 <span className="relative z-10 flex items-center gap-1.5">
@@ -1930,10 +1951,23 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
         </div>
       )}
 
-      {/* ── View Content ───────────────────────────────────────────────── */}
+      {/* ── View Content (GPU cross-fade + subtle lift, keeps tab state mounted) ── */}
       <div className="relative min-h-0 flex-1 overflow-hidden">
         {/* ═══════ LAUNCH VIEW (SCROLL-SAFE 2-COLUMN) ═══════ */}
-        <div className={`h-full min-h-0 overflow-y-auto p-4 ${activeView === 'launch' ? 'block' : 'hidden'}`}>
+        <motion.div
+          aria-hidden={activeView !== 'launch'}
+          initial={false}
+          animate={{
+            opacity: activeView === 'launch' ? 1 : 0,
+            y: activeView === 'launch' ? 0 : 8,
+            scale: activeView === 'launch' ? 1 : 0.994,
+          }}
+          transition={{ duration: 0.24, ease: [0.32, 0.72, 0, 1] }}
+          className={`absolute inset-0 h-full min-h-0 overflow-y-auto p-4 ${
+            activeView === 'launch' ? 'pointer-events-auto z-10' : 'pointer-events-none z-0'
+          }`}
+          style={{ willChange: 'transform, opacity' }}
+        >
               <form onSubmit={handleLaunch} className="grid min-h-full lg:h-full grid-cols-1 lg:grid-cols-12 gap-4 min-h-0">
                 {/* Left: Mission Brief AI Prompt Toolbar (lg:col-span-7) */}
                 <div className="lg:col-span-7 flex flex-col min-h-0 h-full gap-3">
@@ -2484,10 +2518,23 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
                   )}
                 </div>
               </form>
-        </div>
+        </motion.div>
 
-              {/* ═══════ RUNS VIEW ═══════ */}
-        <div className={`h-full min-h-0 ${activeView === 'runs' ? 'flex' : 'hidden'}`}>
+        {/* ═══════ RUNS VIEW ═══════ */}
+        <motion.div
+          aria-hidden={activeView !== 'runs'}
+          initial={false}
+          animate={{
+            opacity: activeView === 'runs' ? 1 : 0,
+            y: activeView === 'runs' ? 0 : 8,
+            scale: activeView === 'runs' ? 1 : 0.994,
+          }}
+          transition={{ duration: 0.24, ease: [0.32, 0.72, 0, 1] }}
+          className={`absolute inset-0 flex h-full min-h-0 ${
+            activeView === 'runs' ? 'pointer-events-auto z-10' : 'pointer-events-none z-0'
+          }`}
+          style={{ willChange: 'transform, opacity' }}
+        >
               {/* Left: Source list sidebar */}
               <div className="flex w-[280px] xl:w-[320px] flex-shrink-0 flex-col min-h-0 border-r border-white/[0.08] bg-white/[0.015]">
                 {/* Clean sidebar summary + segmented switcher */}
@@ -2819,7 +2866,7 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
                                   <motion.div
                                     layoutId="inspector-tab-pill"
                                     className="absolute inset-0 rounded-[9px] bg-white/[0.13] shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]"
-                                    transition={{ type: 'spring', stiffness: 460, damping: 36 }}
+                                    transition={{ type: 'spring', bounce: 0, duration: 0.34 }}
                                   />
                                 )}
                                 <span className="relative z-10 flex items-center gap-1.5">
@@ -2836,10 +2883,22 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
                       </div>
                     </div>
 
-                    {/* Inspector content */}
-                    <div className="min-h-0 flex-1 overflow-hidden">
+                    {/* Inspector content (smooth cross-fade while keeping views mounted) */}
+                    <div className="relative min-h-0 flex-1 overflow-hidden">
                       {/* Pipeline / DAG */}
-                      <div className={`h-full min-h-0 ${inspectorTab === 'dag' ? 'grid grid-rows-[minmax(250px,48%)_1fr]' : 'hidden'}`}>
+                      <motion.div
+                        aria-hidden={inspectorTab !== 'dag'}
+                        initial={false}
+                        animate={{
+                          opacity: inspectorTab === 'dag' ? 1 : 0,
+                          y: inspectorTab === 'dag' ? 0 : 6,
+                        }}
+                        transition={{ duration: 0.2, ease: [0.32, 0.72, 0, 1] }}
+                        className={`absolute inset-0 grid h-full min-h-0 grid-rows-[minmax(250px,48%)_1fr] ${
+                          inspectorTab === 'dag' ? 'pointer-events-auto z-10' : 'pointer-events-none z-0'
+                        }`}
+                        style={{ willChange: 'transform, opacity' }}
+                      >
                         <div className="flex min-h-0 flex-col overflow-hidden border-b border-white/[0.08] p-4">
                           <div className="mb-2.5 flex flex-shrink-0 items-center justify-between">
                             <span className="text-xs font-semibold text-white/85">Pipeline</span>
@@ -2887,15 +2946,39 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
                           )}
                           <div ref={logsEndRef} />
                         </div>
-                      </div>
+                      </motion.div>
 
                       {/* Live Multi-Agent Browser Window Tab */}
-                      <div className={`h-full min-h-0 ${inspectorTab === 'browser' ? 'block' : 'hidden'}`}>
+                      <motion.div
+                        aria-hidden={inspectorTab !== 'browser'}
+                        initial={false}
+                        animate={{
+                          opacity: inspectorTab === 'browser' ? 1 : 0,
+                          y: inspectorTab === 'browser' ? 0 : 6,
+                        }}
+                        transition={{ duration: 0.2, ease: [0.32, 0.72, 0, 1] }}
+                        className={`absolute inset-0 h-full min-h-0 ${
+                          inspectorTab === 'browser' ? 'pointer-events-auto z-10' : 'pointer-events-none z-0'
+                        }`}
+                        style={{ willChange: 'transform, opacity' }}
+                      >
                         <SwarmBrowserWindow agent={selectedAgent} browserState={browserState} />
-                      </div>
+                      </motion.div>
 
                       {/* Code Workspace Tab (right next to Browser) */}
-                      <div className={`h-full min-h-0 ${inspectorTab === 'workspace' ? 'block' : 'hidden'}`}>
+                      <motion.div
+                        aria-hidden={inspectorTab !== 'workspace'}
+                        initial={false}
+                        animate={{
+                          opacity: inspectorTab === 'workspace' ? 1 : 0,
+                          y: inspectorTab === 'workspace' ? 0 : 6,
+                        }}
+                        transition={{ duration: 0.2, ease: [0.32, 0.72, 0, 1] }}
+                        className={`absolute inset-0 h-full min-h-0 ${
+                          inspectorTab === 'workspace' ? 'pointer-events-auto z-10' : 'pointer-events-none z-0'
+                        }`}
+                        style={{ willChange: 'transform, opacity' }}
+                      >
                         <CodeWorkspace
                           objective={objective || selectedAgent.objective}
                           onObjectiveChange={setObjective}
@@ -2917,10 +3000,22 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
                           onReply={(msg, atts) => handleReplyRun(selectedAgent, msg, atts)}
                           replyBusy={replyingId === selectedAgent.id}
                         />
-                      </div>
+                      </motion.div>
 
                       {/* Logs Tab */}
-                      <div className={`h-full overflow-y-auto p-5 font-mono text-xs ${inspectorTab === 'logs' ? 'block' : 'hidden'}`}>
+                      <motion.div
+                        aria-hidden={inspectorTab !== 'logs'}
+                        initial={false}
+                        animate={{
+                          opacity: inspectorTab === 'logs' ? 1 : 0,
+                          y: inspectorTab === 'logs' ? 0 : 6,
+                        }}
+                        transition={{ duration: 0.2, ease: [0.32, 0.72, 0, 1] }}
+                        className={`absolute inset-0 h-full overflow-y-auto p-5 font-mono text-xs ${
+                          inspectorTab === 'logs' ? 'pointer-events-auto z-10' : 'pointer-events-none z-0'
+                        }`}
+                        style={{ willChange: 'transform, opacity' }}
+                      >
                         <div className="sticky top-0 z-10 mb-4 flex items-center justify-between border-b border-white/[0.08] bg-[#12141a]/90 pb-3 font-sans backdrop-blur-md">
                           <span className="text-xs font-medium text-white/60">Execution Logs</span>
                           <span className="text-xs capitalize text-white/75">{selectedAgent.status.replace('_', ' ')}</span>
@@ -2950,10 +3045,22 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
                           </div>
                         )}
                         <div ref={logsEndRef} />
-                      </div>
+                      </motion.div>
 
                       {/* Output Tab */}
-                      <div className={`h-full min-h-0 flex-col ${inspectorTab === 'output' ? 'flex' : 'hidden'}`}>
+                      <motion.div
+                        aria-hidden={inspectorTab !== 'output'}
+                        initial={false}
+                        animate={{
+                          opacity: inspectorTab === 'output' ? 1 : 0,
+                          y: inspectorTab === 'output' ? 0 : 6,
+                        }}
+                        transition={{ duration: 0.2, ease: [0.32, 0.72, 0, 1] }}
+                        className={`absolute inset-0 flex h-full min-h-0 flex-col ${
+                          inspectorTab === 'output' ? 'pointer-events-auto z-10' : 'pointer-events-none z-0'
+                        }`}
+                        style={{ willChange: 'transform, opacity' }}
+                      >
                         <div className="min-h-0 flex-1 overflow-y-auto p-6">
                         <div className="mx-auto max-w-3xl">
                           <div className="mb-5 flex items-center justify-between gap-3 border-b border-white/[0.08] pb-4">
@@ -3137,10 +3244,22 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
                               : 'Reply to agents with changes or follow up (attach images or files)…'
                           }
                         />
-                      </div>
+                      </motion.div>
 
                       {/* Checkpoints Tab */}
-                      <div className={`h-full overflow-y-auto p-6 ${inspectorTab === 'checkpoints' ? 'block' : 'hidden'}`}>
+                      <motion.div
+                        aria-hidden={inspectorTab !== 'checkpoints'}
+                        initial={false}
+                        animate={{
+                          opacity: inspectorTab === 'checkpoints' ? 1 : 0,
+                          y: inspectorTab === 'checkpoints' ? 0 : 6,
+                        }}
+                        transition={{ duration: 0.2, ease: [0.32, 0.72, 0, 1] }}
+                        className={`absolute inset-0 h-full overflow-y-auto p-6 ${
+                          inspectorTab === 'checkpoints' ? 'pointer-events-auto z-10' : 'pointer-events-none z-0'
+                        }`}
+                        style={{ willChange: 'transform, opacity' }}
+                      >
                         <div className="mx-auto max-w-3xl space-y-4">
                           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.08] pb-4">
                             <div>
@@ -3216,15 +3335,28 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
                             </div>
                           )}
                         </div>
-                      </div>
+                      </motion.div>
                     </div>
                   </>
                 )}
               </div>
-        </div>
+        </motion.div>
 
         {/* ═══════ SETTINGS VIEW: EXTENSIVE MCP HUB ═══════ */}
-        <div className={`h-full min-h-0 overflow-y-auto p-4 flex flex-col gap-3.5 ${activeView === 'settings' ? 'flex' : 'hidden'}`}>
+        <motion.div
+          aria-hidden={activeView !== 'settings'}
+          initial={false}
+          animate={{
+            opacity: activeView === 'settings' ? 1 : 0,
+            y: activeView === 'settings' ? 0 : 8,
+            scale: activeView === 'settings' ? 1 : 0.994,
+          }}
+          transition={{ duration: 0.24, ease: [0.32, 0.72, 0, 1] }}
+          className={`absolute inset-0 flex h-full min-h-0 flex-col gap-3.5 overflow-y-auto p-4 ${
+            activeView === 'settings' ? 'pointer-events-auto z-10' : 'pointer-events-none z-0'
+          }`}
+          style={{ willChange: 'transform, opacity' }}
+        >
           {/* Top Row: Primary 5 MCP Servers */}
           <div className="flex-shrink-0">
             <div className="mb-2.5 flex items-center justify-between">
@@ -3949,7 +4081,7 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
               </div>
             </div>
           </div>
-        </div>
+        </motion.div>
       </div>
 
       {/* ── Remove Confirm Dialog ──────────────────────────────────────── */}
