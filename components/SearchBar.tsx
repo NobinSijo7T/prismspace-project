@@ -779,11 +779,11 @@ export function SearchBar({ onAgentSubmit }: SearchBarProps) {
                     </span>
                     {activeModelSpec.hasCustomKey && (
                       <span
-                        title="Custom BYOK key configured"
+                        title="Custom key configured"
                         className="inline-flex items-center gap-0.5 px-1 py-[1px] rounded text-[7.5px] font-mono font-[700] bg-[#00df81]/15 text-[#00df81] border border-[#00df81]/30 leading-none"
                       >
                         <KeyRound className="size-2" />
-                        BYOK
+                        KEY
                       </span>
                     )}
                   </div>
@@ -855,10 +855,10 @@ export function SearchBar({ onAgentSubmit }: SearchBarProps) {
                           setModelDropdownOpen(false);
                         }}
                         className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9.5px] font-mono font-medium text-[#00df81] bg-[#00df81]/10 hover:bg-[#00df81]/20 border border-[#00df81]/25 transition-all cursor-pointer"
-                        title="Manage API Keys (BYOK)"
+                        title="Manage API Keys"
                       >
                         <KeyRound className="size-2" />
-                        BYOK Keys
+                        Keys
                       </button>
                     </div>
 
@@ -962,11 +962,11 @@ export function SearchBar({ onAgentSubmit }: SearchBarProps) {
                                     </span>
                                     {m.hasCustomKey && (
                                       <span
-                                        title="BYOK key configured"
+                                        title="Key configured"
                                         className="inline-flex items-center gap-0.5 px-1 py-[0.5px] rounded text-[7px] font-mono font-[700] bg-[#00df81]/15 text-[#00df81] border border-[#00df81]/30 leading-none flex-shrink-0"
                                       >
                                         <KeyRound className="size-1.5" />
-                                        BYOK
+                                        KEY
                                       </span>
                                     )}
                                   </div>

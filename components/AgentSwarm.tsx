@@ -54,6 +54,8 @@ import {
   SlidersHorizontal,
   Sparkles,
   TerminalSquare,
+  ThumbsDown,
+  ThumbsUp,
   Trash2,
   Upload,
   X,
@@ -283,8 +285,10 @@ function MarkdownRenderer({ content }: { content: string }) {
 }
 
 function inlineMarkdown(text: string): ReactNode {
-  const parts = text.split(/(\*\*[^*]+\*\*|\*[^*]+\*|`[^`]+`|\[[^\]]+\]\(https?:\/\/[^)]+\))/g);
+  const parts = text.split(/(<br\s*\/?>|\*\*[^*]+\*\*|\*[^*]+\*|`[^`]+`|\[[^\]]+\]\(https?:\/\/[^)]+\))/gi);
   return parts.map((part, idx) => {
+    if (/^<br\s*\/?>$/i.test(part))
+      return <br key={idx} />;
     if (part.startsWith('**') && part.endsWith('**'))
       return <strong key={idx} style={{ color: '#fff', fontWeight: 700 }}>{part.slice(2, -2)}</strong>;
     if (part.startsWith('*') && part.endsWith('*'))
@@ -338,6 +342,9 @@ import {
   connectGithub,
   githubStatus,
   getGithubUserId,
+  getOrpoStatus,
+  listOrpoMistakes,
+  submitOrpoFeedback,
   STATUS_COLORS,
   STATUS_LABELS,
   isTerminal,
@@ -345,6 +352,8 @@ import {
   type AgentWorkspaceState,
   type McpServerStatus,
   type McpTokenStatus,
+  type OrpoMistake,
+  type OrpoStatus,
   type SwarmCheckpoint,
   type SwarmIntelligence,
 } from '@/lib/agent-swarm-client';
@@ -910,6 +919,33 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
   const [checkpoints, setCheckpoints] = useState<SwarmCheckpoint[]>([]);
   const [loadingCheckpoints, setLoadingCheckpoints] = useState(false);
   const [resumingId, setResumingId] = useState<string | null>(null);
+  const [orpoFeedbackByRun, setOrpoFeedbackByRun] = useState<Record<string, 'good' | 'bad'>>({});
+  const [flaggingRunId, setFlaggingRunId] = useState<string | null>(null);
+  const [flagNote, setFlagNote] = useState('');
+  const [submittingFeedback, setSubmittingFeedback] = useState(false);
+  const [memoryStatus, setMemoryStatus] = useState<OrpoStatus | null>(null);
+  const [learnedIssues, setLearnedIssues] = useState<OrpoMistake[]>([]);
+  const [loadingMemory, setLoadingMemory] = useState(false);
+
+  const refreshRunMemory = useCallback(async () => {
+    setLoadingMemory(true);
+    try {
+      const [statusRes, issuesRes] = await Promise.all([
+        getOrpoStatus().catch(() => null),
+        listOrpoMistakes(undefined, 5).catch(() => []),
+      ]);
+      if (statusRes) setMemoryStatus(statusRes);
+      setLearnedIssues(issuesRes);
+    } finally {
+      setLoadingMemory(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (activeView === 'settings') {
+      void refreshRunMemory();
+    }
+  }, [activeView, refreshRunMemory]);
   const autoSwitchedBrowserRef = useRef<string | null>(null);
   const hasLoadedAgentsRef = useRef(false);
 
@@ -2583,6 +2619,25 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
                               <span className="truncate">{selectedAgentModelLabel}</span>
                             </>
                           )}
+                          {typeof selectedAgent.reward_score === 'number' && (
+                            <>
+                              <span className="text-white/25">·</span>
+                              <span
+                                className="tabular-nums font-medium"
+                                style={{
+                                  color:
+                                    selectedAgent.reward_score >= 0.7
+                                      ? '#30d158'
+                                      : selectedAgent.reward_score >= 0.45
+                                        ? 'rgba(255,255,255,0.65)'
+                                        : '#ff453a',
+                                }}
+                                title="Run quality score"
+                              >
+                                Score {selectedAgent.reward_score.toFixed(2)}
+                              </span>
+                            </>
+                          )}
                         </div>
                       </div>
 
@@ -2819,6 +2874,56 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
                                   )}
                                   <button
                                     type="button"
+                                    disabled={submittingFeedback}
+                                    onClick={async () => {
+                                      setSubmittingFeedback(true);
+                                      try {
+                                        await submitOrpoFeedback({
+                                          prompt: selectedAgent.objective,
+                                          rating: 'good',
+                                          run_id: selectedAgent.id,
+                                          chosen: selectedAgent.result ?? '',
+                                          task_mode: selectedAgent.semantic_plan?.tab_mode ?? 'general',
+                                          provider: selectedAgent.provider,
+                                          model: selectedAgent.model,
+                                        });
+                                        setOrpoFeedbackByRun((prev) => ({ ...prev, [selectedAgent.id]: 'good' }));
+                                        setFlaggingRunId(null);
+                                        toast.success('Feedback saved');
+                                        void refreshRunMemory();
+                                      } catch {
+                                        toast.error('Could not save feedback');
+                                      } finally {
+                                        setSubmittingFeedback(false);
+                                      }
+                                    }}
+                                    className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-all active:scale-[0.97] cursor-pointer ${
+                                      orpoFeedbackByRun[selectedAgent.id] === 'good'
+                                        ? 'border-[#30d158]/40 bg-[#30d158]/15 text-[#30d158]'
+                                        : 'border-white/[0.1] bg-white/[0.05] text-white/75 hover:bg-white/[0.1] hover:text-white'
+                                    }`}
+                                    title="Mark output helpful"
+                                  >
+                                    <ThumbsUp className="size-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={submittingFeedback}
+                                    onClick={() => {
+                                      setFlaggingRunId((cur) => (cur === selectedAgent.id ? null : selectedAgent.id));
+                                      setFlagNote('');
+                                    }}
+                                    className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-all active:scale-[0.97] cursor-pointer ${
+                                      orpoFeedbackByRun[selectedAgent.id] === 'bad' || flaggingRunId === selectedAgent.id
+                                        ? 'border-[#ff453a]/40 bg-[#ff453a]/15 text-[#ff6961]'
+                                        : 'border-white/[0.1] bg-white/[0.05] text-white/75 hover:bg-white/[0.1] hover:text-white'
+                                    }`}
+                                    title="Flag issue so future similar prompts avoid this path"
+                                  >
+                                    <ThumbsDown className="size-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
                                     onClick={() => {
                                       navigator.clipboard.writeText(selectedAgent.result ?? '');
                                       toast.success('Copied');
@@ -2832,6 +2937,51 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
                               );
                             })()}
                           </div>
+                          {flaggingRunId === selectedAgent.id && (
+                            <form
+                              onSubmit={async (e) => {
+                                e.preventDefault();
+                                setSubmittingFeedback(true);
+                                try {
+                                  await submitOrpoFeedback({
+                                    prompt: selectedAgent.objective,
+                                    rating: 'bad',
+                                    run_id: selectedAgent.id,
+                                    note: flagNote.trim(),
+                                    rejected: selectedAgent.result ?? '',
+                                    task_mode: selectedAgent.semantic_plan?.tab_mode ?? 'general',
+                                    provider: selectedAgent.provider,
+                                    model: selectedAgent.model,
+                                  });
+                                  setOrpoFeedbackByRun((prev) => ({ ...prev, [selectedAgent.id]: 'bad' }));
+                                  setFlaggingRunId(null);
+                                  setFlagNote('');
+                                  toast.success('Issue saved for future runs');
+                                  void refreshRunMemory();
+                                } catch {
+                                  toast.error('Could not save issue');
+                                } finally {
+                                  setSubmittingFeedback(false);
+                                }
+                              }}
+                              className="mb-4 flex items-center gap-2 rounded-xl border border-[#ff453a]/25 bg-[#ff453a]/[0.06] p-2.5"
+                            >
+                              <input
+                                type="text"
+                                value={flagNote}
+                                onChange={(e) => setFlagNote(e.target.value)}
+                                placeholder="What went wrong? (optional)"
+                                className="min-w-0 flex-1 bg-transparent px-2 text-xs text-white placeholder:text-white/40 focus:outline-none"
+                              />
+                              <button
+                                type="submit"
+                                disabled={submittingFeedback}
+                                className="inline-flex h-7 items-center rounded-lg bg-[#ff453a] px-3 text-xs font-medium text-white transition-opacity hover:opacity-90 active:scale-[0.97] cursor-pointer"
+                              >
+                                Save issue
+                              </button>
+                            </form>
+                          )}
                           {selectedAgent.result ? (
                             selectedAgent.status === 'failed' || /^Error:/i.test(selectedAgent.result.trim()) ? (
                               (() => {
@@ -3196,6 +3346,78 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
                     );
                   })}
                 </div>
+              </div>
+
+              {/* Run Memory (Learned Issues & Quality Stats) */}
+              <div
+                className="flex-shrink-0 rounded-xl p-3.5"
+                style={{ border: '1px solid var(--prism-border-card)', background: 'var(--prism-card)' }}
+              >
+                <div className="mb-2.5 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <ShieldCheck className="size-4 text-[#30d158]" />
+                    <h3 className="text-sm font-semibold text-white">Run Memory</h3>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void refreshRunMemory()}
+                    disabled={loadingMemory}
+                    className="inline-flex h-7 items-center gap-1 rounded-lg border border-white/[0.08] bg-white/[0.04] px-2 text-[11px] font-medium text-white/65 transition-colors hover:bg-white/[0.08] hover:text-white cursor-pointer"
+                  >
+                    <RefreshCw className={cn('size-3', loadingMemory && 'animate-spin')} />
+                    Refresh
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-3 gap-2">
+                  <div className="rounded-lg border border-white/[0.07] bg-white/[0.025] px-2.5 py-2">
+                    <div className="text-[10px] text-white/45">Issues learned</div>
+                    <div className="mt-0.5 text-sm font-semibold text-white tabular-nums">
+                      {memoryStatus?.stats?.mistakes ?? 0}
+                    </div>
+                  </div>
+                  <div className="rounded-lg border border-white/[0.07] bg-white/[0.025] px-2.5 py-2">
+                    <div className="text-[10px] text-white/45">Comparisons</div>
+                    <div className="mt-0.5 text-sm font-semibold text-white tabular-nums">
+                      {memoryStatus?.stats?.preference_pairs ?? 0}
+                    </div>
+                  </div>
+                  <div className="rounded-lg border border-white/[0.07] bg-white/[0.025] px-2.5 py-2">
+                    <div className="text-[10px] text-white/45">Avg score</div>
+                    <div className="mt-0.5 text-sm font-semibold text-white tabular-nums">
+                      {typeof memoryStatus?.stats?.avg_reward === 'number'
+                        ? memoryStatus.stats.avg_reward.toFixed(2)
+                        : '—'}
+                    </div>
+                  </div>
+                </div>
+
+                {learnedIssues.length > 0 ? (
+                  <div className="mt-2.5 space-y-1.5">
+                    {learnedIssues.slice(0, 3).map((item) => (
+                      <div
+                        key={item.id}
+                        className="flex items-start justify-between gap-2 rounded-lg border border-white/[0.06] bg-white/[0.02] px-2.5 py-2"
+                      >
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate text-[11px] font-medium text-white/85">
+                            {item.prompt}
+                          </p>
+                          <p className="truncate text-[10px] text-white/45">
+                            {item.error_summary}
+                          </p>
+                        </div>
+                        <span className="flex-shrink-0 text-[10px] text-white/40 tabular-nums">
+                          {item.hits}x
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="mt-2.5 text-[11px] text-white/40">
+                    No issues recorded yet. Failed runs and flagged outputs appear here so future prompts avoid repeating them.
+                  </p>
+                )}
               </div>
             </div>
 

@@ -42,6 +42,11 @@ export interface SwarmAgent {
   approved: boolean | null;
   resumable?: boolean;
   graph_node?: string | null;
+  reward_score?: number | null;
+  orpo_mode?: string | null;
+  reward_feedback?: string | null;
+  retry_count?: number;
+  tool_errors?: number;
   worker_models?: Array<{ model: string; provider: ModelProvider }>;
   semantic_plan?: {
     tab_mode?: string;
@@ -665,6 +670,72 @@ export interface WorkspaceRunResult {
   stdout: string;
   stderr: string;
   duration_ms: number;
+}
+
+export interface OrpoStatus {
+  active_mode: 'hybrid_local' | 'unavailable';
+  stats: {
+    mistakes?: number;
+    total_mistake_hits?: number;
+    preference_pairs?: number;
+    scored_outputs?: number;
+    avg_reward?: number | null;
+  };
+}
+
+export interface OrpoMistake {
+  id: number;
+  prompt: string;
+  task_mode: string;
+  worker: string;
+  provider: string;
+  model: string;
+  failed_path: string;
+  error_signature: string;
+  error_summary: string;
+  fix_hint: string;
+  reward_score: number;
+  hits: number;
+  similarity?: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export async function getOrpoStatus(): Promise<OrpoStatus> {
+  const res = await fetch(`${BASE}/orpo?view=status`, { cache: 'no-store' });
+  if (!res.ok) throw new Error(`ORPO status unavailable: ${res.status}`);
+  return res.json() as Promise<OrpoStatus>;
+}
+
+export async function listOrpoMistakes(query?: string, limit = 20): Promise<OrpoMistake[]> {
+  const params = new URLSearchParams({ view: 'mistakes', limit: String(limit) });
+  if (query?.trim()) params.set('q', query.trim());
+  const res = await fetch(`${BASE}/orpo?${params.toString()}`, { cache: 'no-store' });
+  if (!res.ok) return [];
+  const data = (await res.json()) as { mistakes?: OrpoMistake[] };
+  return data.mistakes ?? [];
+}
+
+export async function submitOrpoFeedback(payload: {
+  prompt: string;
+  rating: 'good' | 'bad';
+  run_id?: string;
+  note?: string;
+  chosen?: string;
+  rejected?: string;
+  task_mode?: string;
+  provider?: string;
+  model?: string;
+}): Promise<{ ok: boolean; rating?: string; mistake_id?: number | null; preference_pair_id?: number | null }> {
+  const res = await fetch(`${BASE}/orpo`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.detail ?? `Feedback failed: ${res.status}`);
+  capturePrismEvent('orpo_feedback_submitted', { rating: payload.rating });
+  return data;
 }
 
 export async function runCodeWorkspace(payload: {

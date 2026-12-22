@@ -286,6 +286,12 @@ class SwarmGraphState(TypedDict, total=False):
     final_result: Optional[str]
     validation_passed: bool
     retry_count: int
+    reward_score: Optional[float]
+    reward_mode: Optional[str]
+    reward_feedback: Optional[str]
+    reward_issues: list[str]
+    avoidance_guidance: Optional[str]
+    rejected_output: Optional[str]
     last_node: str
     error: Optional[str]
 
@@ -370,6 +376,8 @@ def build_swarm_graph(
     log_fn: Callable[[str, str], None],
     on_status_fn: Callable[[str, str, Optional[str], Optional[dict[str, Any]]], None],
     checkpointer: Any,
+    reward_fn: Optional[Callable[..., dict[str, Any]]] = None,
+    avoidance_fn: Optional[Callable[..., dict[str, Any]]] = None,
 ):
     """Compile the PrismSpace LangGraph StateGraph bound to backend runtime callbacks."""
 
@@ -422,6 +430,20 @@ def build_swarm_graph(
 
         tab_mode = plan.get("tab_mode", "separate_tabs")
         tab_reason = plan.get("reason", "")
+
+        avoidance_guidance = state.get("avoidance_guidance") or ""
+        if avoidance_fn is not None and not avoidance_guidance:
+            try:
+                av = await asyncio.to_thread(avoidance_fn, objective, task_mode=tab_mode)
+                avoidance_guidance = av.get("guidance_text") or ""
+                if av.get("count", 0) > 0:
+                    log_fn(
+                        agent_id,
+                        f"🛡️ [MEMORY] Applied {av['count']} guardrail(s) from similar past runs",
+                    )
+            except Exception as exc:
+                log_fn(agent_id, f"[WARN] [MEMORY] Past-run lookup skipped: {exc}")
+
         init_browser_fn(
             agent_id,
             max_agents=max_agents,
@@ -434,6 +456,7 @@ def build_swarm_graph(
             "semantic_plan": plan,
             "tab_mode": tab_mode,
             "tab_reason": tab_reason,
+            "avoidance_guidance": avoidance_guidance,
             "last_node": "plan_node",
             "error": None,
         }
@@ -513,6 +536,7 @@ def build_swarm_graph(
         url_a_hint = f"\nAssigned URL: {url_a}" if url_a else ""
         req_tools = 1 if _needs_tools(state["objective"]) else 0
 
+        avoidance_block = f"\n\n{state['avoidance_guidance']}" if state.get("avoidance_guidance") else ""
         log_fn(agent_id, "Running Agent-A → Agent-B → Agent-C collaboratively in the SAME shared browser tab...")
         out_a = await run_worker_fn(
             agent_id,
@@ -527,7 +551,7 @@ def build_swarm_graph(
             worker_objective=(
                 f"Primary Objective: {state['objective']}{url_a_hint}\n"
                 f"Your Assigned Subtask (Agent-A): {subtask_a}\n\n"
-                "Execute your step in the shared browser tab and report exact observed facts."
+                f"Execute your step in the shared browser tab and report exact observed facts.{avoidance_block}"
             ),
             worker_index=0,
             max_iterations=5,
@@ -556,6 +580,7 @@ def build_swarm_graph(
             else (f"\nAssigned URL: {url_b}" if url_b else "")
         )
 
+        avoidance_block = f"\n\n{state['avoidance_guidance']}" if state.get("avoidance_guidance") else ""
         out_a = state.get("out_a") or ""
         out_b = await run_worker_fn(
             agent_id,
@@ -570,7 +595,7 @@ def build_swarm_graph(
                 f"Primary Objective: {state['objective']}{url_hint}\n"
                 f"Your Assigned Subtask (Agent-B): {subtask_b}\n\n"
                 f"Agent-A (Navigator) completed in this shared tab:\n{out_a[:3000]}\n\n"
-                "Continue working in this same browser tab / MCP tools and report your exact findings."
+                f"Continue working in this same browser tab / MCP tools and report your exact findings.{avoidance_block}"
             ),
             worker_index=1,
             max_iterations=5,
@@ -603,6 +628,8 @@ def build_swarm_graph(
             log_fn(agent_id, "[LANGGRAPH] Restored Agent-A and Agent-B outputs from checkpoint")
             return {"out_a": existing_a, "out_b": existing_b, "last_node": "parallel_agents_ab", "error": None}
 
+        avoidance_block = f"\n\n{state['avoidance_guidance']}" if state.get("avoidance_guidance") else ""
+
         async def _run_a() -> str:
             if existing_a:
                 log_fn(agent_id, "[LANGGRAPH] Restored Agent-A output from checkpoint")
@@ -627,12 +654,12 @@ def build_swarm_graph(
                 worker_objective=(
                     f"Primary Objective: {state['objective']}\n"
                     f"Your Assigned Subtask (Agent-A · Architect): {subtask_a}\n\n"
-                    "Save a concise architecture & check plan to `PLAN.md` via `workspace_write_file`, then briefly confirm what files should be built."
+                    f"Save a concise architecture & check plan to `PLAN.md` via `workspace_write_file`, then briefly confirm what files should be built.{avoidance_block}"
                     if coding_mode
                     else (
                         f"Primary Objective: {state['objective']}{url_a_hint}\n"
                         f"Your Assigned Subtask (Tab 1 · Agent-A): {subtask_a}\n\n"
-                        "Perform your assigned subtask in Browser Tab 1 and report exact observed facts."
+                        f"Perform your assigned subtask in Browser Tab 1 and report exact observed facts.{avoidance_block}"
                     )
                 ),
                 worker_index=0,
@@ -666,12 +693,12 @@ def build_swarm_graph(
                 worker_objective=(
                     f"Primary Objective: {state['objective']}\n"
                     f"Your Assigned Subtask (Agent-B · Builder): {subtask_b}\n\n"
-                    "Create all runnable files inside the Workspace via `workspace_write_file`, verify them with `workspace_run`, and reply briefly with what you built."
+                    f"Create all runnable files inside the Workspace via `workspace_write_file`, verify them with `workspace_run`, and reply briefly with what you built.{avoidance_block}"
                     if coding_mode
                     else (
                         f"Primary Objective: {state['objective']}{url_b_hint}\n"
                         f"Your Assigned Subtask (Tab 2 · Agent-B): {subtask_b}\n\n"
-                        "Perform your assigned subtask in Browser Tab 2 and report exact findings."
+                        f"Perform your assigned subtask in Browser Tab 2 and report exact findings.{avoidance_block}"
                     )
                 ),
                 worker_index=1,
@@ -735,7 +762,12 @@ def build_swarm_graph(
 
         retry_note = ""
         if int(state.get("retry_count") or 0) > 0:
-            retry_note = "\n\nNote: Previous synthesis was incomplete. Provide a complete, well-structured final response."
+            fb = (state.get("reward_feedback") or "").strip()
+            retry_note = "\n\nNote: Previous synthesis did not pass validation. Provide a complete, accurate final response and avoid the failing path."
+            if fb:
+                retry_note += f"\n{fb}"
+        elif state.get("avoidance_guidance"):
+            retry_note = f"\n\n{state['avoidance_guidance']}"
 
         if coding_mode:
             out_c = await run_worker_fn(
@@ -819,22 +851,71 @@ def build_swarm_graph(
 
     async def validate_node(state: SwarmGraphState) -> dict[str, Any]:
         agent_id = state["agent_id"]
-        log_fn(agent_id, "Running LangGraph validation & quality reflection checks...")
+        log_fn(agent_id, "Running LangGraph validation & quality checks...")
         final_res = state.get("final_result")
         weak = _is_weak_output(final_res)
         retries = int(state.get("retry_count") or 0)
 
-        if weak and retries < 1:
-            log_fn(agent_id, "⚠️ [LANGGRAPH] Output incomplete — triggering automatic reflection retry")
+        reward_score: Optional[float] = None
+        reward_mode: Optional[str] = None
+        reward_feedback = ""
+        reward_issues: list[str] = []
+        reward_passed = not weak
+
+        if reward_fn is not None:
+            try:
+                rw = await asyncio.to_thread(
+                    reward_fn,
+                    state["objective"],
+                    final_res or "",
+                    task_mode=state.get("tab_mode") or "general",
+                    run_id=agent_id,
+                    worker="Agent-C" if int(state.get("max_agents") or 3) >= 3 else "Agent-A",
+                    node="validate_node",
+                )
+                reward_score = rw.get("score")
+                reward_mode = rw.get("mode")
+                reward_feedback = rw.get("feedback") or ""
+                reward_issues = list(rw.get("issues") or [])
+                reward_passed = bool(rw.get("passed", True)) and not weak
+            except Exception as exc:
+                log_fn(agent_id, f"[WARN] [MEMORY] Quality check skipped: {exc}")
+
+        if not reward_passed and retries < 1:
+            score_txt = f"{reward_score:.2f}" if isinstance(reward_score, (int, float)) else "n/a"
+            reason_txt = reward_issues[0] if reward_issues else "output incomplete"
+            log_fn(
+                agent_id,
+                f"⚠️ [MEMORY] Quality score: {score_txt} — RETRY ({reason_txt})",
+            )
             return {
                 "validation_passed": False,
                 "retry_count": retries + 1,
+                "reward_score": reward_score,
+                "reward_mode": reward_mode,
+                "reward_feedback": reward_feedback,
+                "reward_issues": reward_issues,
+                "rejected_output": final_res or "",
                 "out_c": None,
                 "single_result": None,
                 "last_node": "validate_node",
             }
 
-        return {"validation_passed": True, "last_node": "validate_node"}
+        if isinstance(reward_score, (int, float)):
+            log_fn(
+                agent_id,
+                f"✓ [MEMORY] Quality score: {reward_score:.2f} — "
+                f"{'PASS' if reward_passed else 'ACCEPTED (max retries)'}",
+            )
+
+        return {
+            "validation_passed": True,
+            "reward_score": reward_score,
+            "reward_mode": reward_mode,
+            "reward_feedback": reward_feedback,
+            "reward_issues": reward_issues,
+            "last_node": "validate_node",
+        }
 
     def route_after_validate(state: SwarmGraphState) -> str:
         if not state.get("validation_passed", True):
@@ -943,6 +1024,8 @@ async def run_or_resume_swarm_graph(
     run_worker_fn: Callable[..., Awaitable[str]],
     log_fn: Callable[[str, str], None],
     on_status_fn: Callable[[str, str, Optional[str], Optional[dict[str, Any]]], None],
+    reward_fn: Optional[Callable[..., dict[str, Any]]] = None,
+    avoidance_fn: Optional[Callable[..., dict[str, Any]]] = None,
 ) -> dict[str, Any]:
     """Run, approve/reject (HITL), resume from last checkpoint, or time-travel replay."""
     config: dict[str, Any] = {"configurable": {"thread_id": agent_id}}
@@ -957,6 +1040,8 @@ async def run_or_resume_swarm_graph(
             log_fn=log_fn,
             on_status_fn=on_status_fn,
             checkpointer=checkpointer,
+            reward_fn=reward_fn,
+            avoidance_fn=avoidance_fn,
         )
 
         # Case 1: Time-travel replay from an explicit historical checkpoint_id

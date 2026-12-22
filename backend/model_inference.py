@@ -406,6 +406,8 @@ class IntelligenceResult:
     success_confidence: float = 0.0
     is_anomalous: bool = False
     models_loaded: int = 0
+    orpo_mode: Optional[str] = None
+    past_mistakes_count: int = 0
     errors: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict:
@@ -465,6 +467,15 @@ def analyze_request(text: str) -> IntelligenceResult:
     # 8. Anomaly Detection
     result.is_anomalous = _predict_anomaly(text)
 
+    # 9. ORPO Reward Memory (check for past mistakes on similar prompts)
+    try:
+        orpo_status = get_orpo_status()
+        result.orpo_mode = orpo_status.get("active_mode")
+        avoidance = get_orpo_avoidance_context(text, top_k=3)
+        result.past_mistakes_count = int(avoidance.get("count") or 0)
+    except Exception as exc:
+        LOG.warning("ORPO enrichment skipped: %s", exc)
+
     return result
 
 
@@ -481,7 +492,7 @@ def get_status() -> dict:
 
 def plan_swarm_tasks(objective: str, max_agents: int = 3) -> dict:
     """
-    Use the PrismSpace semantic retrieval model (`model/Prismspace_model/semantic_mode`)
+    Use the PrismSpace semantic retrieval model (`model/Prismspace_model/semantic_model`)
     to divide the objective across agents and decide `same_tab` vs `separate_tabs`.
     """
     import sys
@@ -490,8 +501,96 @@ def plan_swarm_tasks(objective: str, max_agents: int = 3) -> dict:
     if repo_root not in sys.path:
         sys.path.insert(0, repo_root)
 
-    from model.Prismspace_model.semantic_mode.retrieval_ranker import (
+    from model.Prismspace_model.semantic_model.retrieval_ranker import (
         plan_tasks_semantically,
     )
 
     return plan_tasks_semantically(objective, max_agents=max_agents)
+
+
+# ---------------------------------------------------------------------------
+# ORPO Reward Model & Mistake-Avoidance Memory
+# ---------------------------------------------------------------------------
+
+def _get_orpo_module():
+    import sys
+
+    repo_root = str(MODEL_DIR.parent)
+    if repo_root not in sys.path:
+        sys.path.insert(0, repo_root)
+
+    from model.Prismspace_model.orpo import reward_service
+
+    return reward_service
+
+
+def get_orpo_status() -> dict:
+    try:
+        return _get_orpo_module().get_orpo_status()
+    except Exception as exc:
+        LOG.warning("ORPO status unavailable: %s", exc)
+        return {"active_mode": "unavailable", "error": str(exc), "stats": {}}
+
+
+def score_agent_output(objective: str, response: str, **kwargs) -> dict:
+    try:
+        return _get_orpo_module().score_response(objective, response, **kwargs)
+    except Exception as exc:
+        LOG.warning("ORPO scoring unavailable: %s", exc)
+        return {
+            "score": None,
+            "passed": True,
+            "mode": "unavailable",
+            "issues": [],
+            "feedback": "",
+            "matched_mistakes": [],
+            "error": str(exc),
+        }
+
+
+def get_orpo_avoidance_context(objective: str, **kwargs) -> dict:
+    try:
+        return _get_orpo_module().retrieve_avoidance_guidance(objective, **kwargs)
+    except Exception as exc:
+        LOG.warning("ORPO avoidance retrieval unavailable: %s", exc)
+        return {"matches": [], "guidance_text": "", "count": 0}
+
+
+def record_orpo_mistake(prompt: str, error_summary: str, **kwargs) -> int:
+    try:
+        return _get_orpo_module().record_mistake(prompt, error_summary, **kwargs)
+    except Exception as exc:
+        LOG.warning("ORPO mistake recording unavailable: %s", exc)
+        return -1
+
+
+def record_orpo_run_outcome(run_id: str, objective: str, status: str, result: str, **kwargs) -> dict:
+    try:
+        return _get_orpo_module().record_run_outcome(run_id, objective, status, result, **kwargs)
+    except Exception as exc:
+        LOG.warning("ORPO run outcome recording unavailable: %s", exc)
+        return {"mistake_id": None, "preference_pairs_created": 0}
+
+
+def record_orpo_feedback(prompt: str, rating: str, **kwargs) -> dict:
+    try:
+        return _get_orpo_module().record_user_feedback(prompt, rating, **kwargs)
+    except Exception as exc:
+        LOG.warning("ORPO feedback recording unavailable: %s", exc)
+        return {"ok": False, "error": str(exc)}
+
+
+def list_orpo_mistakes(query: Optional[str] = None, limit: int = 20) -> list[dict]:
+    try:
+        return _get_orpo_module().list_mistakes(query=query, limit=limit)
+    except Exception as exc:
+        LOG.warning("ORPO mistake list unavailable: %s", exc)
+        return []
+
+
+def list_orpo_preferences(limit: int = 20) -> list[dict]:
+    try:
+        return _get_orpo_module().list_preferences(limit=limit)
+    except Exception as exc:
+        LOG.warning("ORPO preference list unavailable: %s", exc)
+        return []

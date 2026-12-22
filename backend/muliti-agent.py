@@ -79,12 +79,29 @@ try:
         analyze_request as _ml_analyze,
         get_status as _ml_status,
         plan_swarm_tasks as _plan_swarm_tasks,
+        get_orpo_status as _orpo_status,
+        score_agent_output as _orpo_score,
+        get_orpo_avoidance_context as _orpo_avoidance,
+        record_orpo_mistake as _orpo_record_mistake,
+        record_orpo_run_outcome as _orpo_record_outcome,
+        record_orpo_feedback as _orpo_record_feedback,
+        list_orpo_mistakes as _orpo_list_mistakes,
+        list_orpo_preferences as _orpo_list_preferences,
     )
     _ML_AVAILABLE = True
 except ImportError:
     _ML_AVAILABLE = False
     def _ml_analyze(text): return None
     def _ml_status(): return {"loaded": False, "models_count": 0, "models": []}
+    def _orpo_status(): return {"active_mode": "unavailable", "stats": {}}
+    def _orpo_score(objective, response, **kwargs):
+        return {"score": None, "passed": True, "mode": "unavailable", "issues": [], "feedback": "", "matched_mistakes": []}
+    def _orpo_avoidance(objective, **kwargs): return {"matches": [], "guidance_text": "", "count": 0}
+    def _orpo_record_mistake(prompt, error_summary, **kwargs): return -1
+    def _orpo_record_outcome(run_id, objective, status, result, **kwargs): return {"mistake_id": None, "preference_pairs_created": 0}
+    def _orpo_record_feedback(prompt, rating, **kwargs): return {"ok": False, "error": "ORPO unavailable"}
+    def _orpo_list_mistakes(query=None, limit=20): return []
+    def _orpo_list_preferences(limit=20): return []
     def _plan_swarm_tasks(objective, max_agents=3):
         return {
             "tab_mode": "separate_tabs" if max_agents >= 2 else "same_tab",
@@ -198,8 +215,10 @@ def _record_runtime_event(agent: dict, request: "CreateAgentRequest", started: f
         "success_confidence": intelligence.get("success_confidence", ""),
         "latency_ms": round((time.perf_counter() - started) * 1000, 2),
         "token_cost": "",
-        "retries": 0,
-        "tool_failures": 0,
+        "retries": int(agent.get("retry_count") or 0),
+        "tool_failures": int(agent.get("tool_errors") or 0),
+        "reward_score": agent.get("reward_score"),
+        "orpo_mode": agent.get("orpo_mode"),
         "workflow_dag": agent.get("selected_agents", []),
         "accepted": result[:20_000] if agent.get("status") == "completed" else "",
         "rejected": result[:20_000] if agent.get("status") != "completed" else "",
@@ -509,6 +528,10 @@ def _build_system_prompt(
         )
         if skill_section:
             base += skill_section
+        if objective:
+            orpo_ctx = _orpo_avoidance(objective, task_mode="code_workspace", top_k=2).get("guidance_text") or ""
+            if orpo_ctx:
+                base += f"\n{orpo_ctx[:550]}\n"
         return base
 
     if compact:
@@ -598,6 +621,12 @@ def _build_system_prompt(
     )
     if skill_section:
         base += skill_section
+
+    if objective:
+        orpo_ctx = _orpo_avoidance(objective, top_k=2 if compact else 3).get("guidance_text") or ""
+        if orpo_ctx:
+            limit = 550 if compact else 900
+            base += f"\n{orpo_ctx[:limit]}\n"
 
     return base
 
@@ -2932,6 +2961,41 @@ async def _tool_use_loop(
                 )
             preview = result[:150].replace("\n", " ")
             _log(agent_id, f"   ✓ [{worker}] `{tool_name}` returned {len(result)} chars: {preview}...")
+
+            # Feed tool errors into ORPO mistake memory so future runs avoid the same path
+            res_head = (result or "").lstrip()[:240].lower()
+            is_tool_err = (
+                res_head.startswith(("error:", "error ", "failed", "exception", "traceback"))
+                or "tool_use_failed" in res_head
+                or "unsupported parameter(s)" in res_head
+                or bool(re.search(r"error code:\s*[45]\d{2}|request failed\s*\([45]\d{2}\)", res_head))
+                or (tool_name == "workspace_run" and ('"ok": false' in (result or "").lower() or "exit code: 1" in (result or "").lower()))
+                or "timed out" in res_head
+            )
+            if is_tool_err:
+                a_ref = _agents.get(agent_id)
+                if a_ref is not None:
+                    a_ref["tool_errors"] = int(a_ref.get("tool_errors") or 0) + 1
+                    failed_list = a_ref.setdefault("_orpo_failed_attempts", [])
+                    if len(failed_list) < 6:
+                        failed_list.append({
+                            "worker": worker,
+                            "rejected": f"Tool `{tool_name}` with {json.dumps(tool_args, ensure_ascii=False)[:180]} failed: {(result or '')[:260]}",
+                            "reward_score": 0.2,
+                        })
+                try:
+                    _orpo_record_mistake(
+                        request.objective,
+                        f"Tool `{tool_name}` failed: {(result or '')[:260]}",
+                        task_mode="code_workspace" if tool_name.startswith("workspace_") else "general",
+                        worker=worker,
+                        provider=active_provider,
+                        model=active_model,
+                        failed_path=f"{tool_name}({json.dumps(tool_args, ensure_ascii=False)[:140]})",
+                        reward_score=0.2,
+                    )
+                except Exception:
+                    pass
             
             tool_results.append(
                 f"=== Tool Call {idx}: {tool_name} (Worker: {worker}) ===\n"
@@ -2968,6 +3032,18 @@ async def _tool_use_loop(
             )
         except Exception as exc:
             _log(agent_id, f"❌ [{worker}] Error in iteration {iteration}: {exc}")
+            try:
+                _orpo_record_mistake(
+                    request.objective,
+                    f"LLM/tool loop error in iteration {iteration}: {exc}",
+                    worker=worker,
+                    provider=active_provider,
+                    model=active_model,
+                    failed_path=f"{active_provider}/{active_model}",
+                    reward_score=0.15,
+                )
+            except Exception:
+                pass
             return f"Error during tool execution loop: {exc}\n\nLast valid response:\n{current_response}"
         
         _log(agent_id, f"✓ [{worker}] Received response for iteration {iteration + 1} ({len(current_response)} chars)")
@@ -3289,6 +3365,32 @@ async def _execute_swarm_graph(
             a.update(extra)
         save_run_record(a)
 
+    def _orpo_reward_fn(
+        objective: str,
+        response: str,
+        *,
+        task_mode: str = "general",
+        run_id: Optional[str] = None,
+        worker: str = "Agent-C",
+        node: str = "validate_node",
+    ) -> dict:
+        a_ref = _agents.get(run_id or agent_id) or {}
+        ws_ref = get_workspace_state(run_id or agent_id)
+        checks_passed = ws_ref.get("checks_passed") if ws_ref.get("enabled") else None
+        return _orpo_score(
+            objective,
+            response,
+            task_mode=task_mode,
+            tool_errors=int(a_ref.get("tool_errors") or 0),
+            workspace_checks_passed=checks_passed,
+            run_id=run_id or agent_id,
+            worker=worker,
+            node=node,
+        )
+
+    def _orpo_avoidance_fn(objective: str, *, task_mode: Optional[str] = None) -> dict:
+        return _orpo_avoidance(objective, task_mode=task_mode, top_k=3)
+
     fallback_state = {
         "agent_id": agent_id,
         "objective": request.objective,
@@ -3319,6 +3421,8 @@ async def _execute_swarm_graph(
             run_worker_fn=_run_worker_fn,
             log_fn=_log,
             on_status_fn=_on_status_fn,
+            reward_fn=_orpo_reward_fn,
+            avoidance_fn=_orpo_avoidance_fn,
         )
 
         if outcome["status"] == "interrupted":
@@ -3342,9 +3446,17 @@ async def _execute_swarm_graph(
         agent["status"] = "completed"
         agent["graph_node"] = gstate.get("last_node") or "validate_node"
         agent["resumable"] = False
+        agent["retry_count"] = int(gstate.get("retry_count") or 0)
+        if gstate.get("reward_score") is not None:
+            agent["reward_score"] = gstate.get("reward_score")
+        if gstate.get("reward_mode"):
+            agent["orpo_mode"] = gstate.get("reward_mode")
+        if gstate.get("reward_feedback"):
+            agent["reward_feedback"] = gstate.get("reward_feedback")
         agent["updated_at"] = datetime.utcnow().isoformat()
         raw_final = gstate.get("final_result") or ""
         ws_state = get_workspace_state(agent_id)
+        task_mode = gstate.get("tab_mode") or ("code_workspace" if ws_state.get("enabled") else "general")
         if ws_state.get("enabled"):
             mark_workspace_run_finished(agent_id, ok=True)
             if not ws_state.get("files") and "```" in raw_final:
@@ -3366,6 +3478,30 @@ async def _execute_swarm_graph(
                 agent["result"] = raw_final
         else:
             agent["result"] = raw_final
+
+        failed_attempts = list(agent.pop("_orpo_failed_attempts", []) or [])
+        if gstate.get("rejected_output"):
+            failed_attempts.append({
+                "worker": "Agent-C" if request.max_agents >= 3 else "Agent-A",
+                "rejected": str(gstate.get("rejected_output")),
+                "reward_score": 0.25,
+            })
+        orpo_outcome = _orpo_record_outcome(
+            agent_id,
+            request.objective,
+            "completed",
+            raw_final or agent["result"],
+            task_mode=task_mode,
+            provider=request.provider,
+            model=request.model,
+            reward_score=agent.get("reward_score"),
+            failed_attempts=failed_attempts,
+        )
+        if orpo_outcome.get("preference_pairs_created"):
+            _log(
+                agent_id,
+                f"📈 [MEMORY] Saved {orpo_outcome['preference_pairs_created']} comparison(s) to run memory",
+            )
         _log(agent_id, "Task completed successfully!")
         save_run_record(agent)
         mark_browser_run_finished(agent_id)
@@ -3377,7 +3513,20 @@ async def _execute_swarm_graph(
         agent["updated_at"] = datetime.utcnow().isoformat()
         error_msg = str(exc)
         agent["result"] = f"Error: {error_msg}"
+        agent["reward_score"] = 0.15
+        agent["orpo_mode"] = _orpo_status().get("active_mode")
+        _orpo_record_outcome(
+            agent_id,
+            request.objective,
+            "failed",
+            agent["result"],
+            task_mode="code_workspace" if get_workspace_state(agent_id).get("enabled") else "general",
+            provider=request.provider,
+            model=request.model,
+            reward_score=0.15,
+        )
         _log(agent_id, f"[ERROR] Agent failed: {error_msg}")
+        _log(agent_id, "🛡️ [MEMORY] Saved issue so future similar prompts avoid this path")
         save_run_record(agent)
         mark_browser_run_finished(agent_id)
         mark_workspace_run_finished(agent_id, ok=False)
@@ -3878,6 +4027,67 @@ async def intelligence_endpoint(text: str):
         return result.to_dict()
     except HTTPException:
         raise
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+# ---------------------------------------------------------------------------
+# ORPO Reward Model & Mistake-Avoidance Memory API
+# ---------------------------------------------------------------------------
+
+class OrpoFeedbackRequest(BaseModel):
+    prompt: str
+    rating: str  # "good" | "bad"
+    run_id: Optional[str] = None
+    note: Optional[str] = None
+    chosen: Optional[str] = None
+    rejected: Optional[str] = None
+    task_mode: Optional[str] = "general"
+    worker: Optional[str] = "Agent-C"
+    provider: Optional[str] = ""
+    model: Optional[str] = ""
+
+
+@app.get("/api/orpo/status")
+async def orpo_status_endpoint():
+    """Return ORPO reward model status, adapter metadata, and memory counts."""
+    return await asyncio.to_thread(_orpo_status)
+
+
+@app.get("/api/orpo/mistakes")
+async def orpo_mistakes_endpoint(q: Optional[str] = None, limit: int = 20):
+    """List recorded mistakes, optionally ranked by similarity to `q`."""
+    items = await asyncio.to_thread(_orpo_list_mistakes, q, limit)
+    return {"mistakes": items, "count": len(items)}
+
+
+@app.get("/api/orpo/preferences")
+async def orpo_preferences_endpoint(limit: int = 20):
+    """List collected `{prompt, chosen, rejected}` preference pairs."""
+    items = await asyncio.to_thread(_orpo_list_preferences, limit)
+    return {"preferences": items, "count": len(items)}
+
+
+@app.post("/api/orpo/feedback")
+async def orpo_feedback_endpoint(req: OrpoFeedbackRequest):
+    """Record operator thumbs-up / flag-mistake feedback into ORPO reward memory."""
+    try:
+        res = await asyncio.to_thread(
+            _orpo_record_feedback,
+            req.prompt,
+            req.rating,
+            run_id=req.run_id or "",
+            note=req.note or "",
+            chosen=req.chosen or "",
+            rejected=req.rejected or "",
+            task_mode=req.task_mode or "general",
+            worker=req.worker or "Agent-C",
+            provider=req.provider or "",
+            model=req.model or "",
+        )
+        return res
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))
 

@@ -76,5 +76,6 @@ brag-output-*/
 backend/.swarm_checkpoints.db*
 backend/.swarm_runs.db*
 backend/hive_runs.db*
+backend/.orpo_memory.db*
 backend/.workspaces/
 
