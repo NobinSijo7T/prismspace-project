@@ -6,7 +6,6 @@
 
 import { useState } from 'react';
 import {
-  Bot,
   Database,
   GitBranch,
   Globe,
@@ -16,6 +15,7 @@ import {
   Terminal,
 } from 'lucide-react';
 import type { SwarmAgent } from '@/lib/agent-swarm-client';
+import { AgentBotAvatar, getAgentPersona } from './AgentBotAvatar';
 
 interface SwarmDagGraphProps {
   agent: SwarmAgent;
@@ -27,7 +27,7 @@ export interface DagNode {
   label: string;
   sublabel: string;
   type: 'root' | 'planner' | 'agent' | 'approval' | 'mcp' | 'synthesizer';
-  mcpType?: 'figma' | 'github' | 'database' | 'browser' | 'terminal';
+  mcpType?: 'github' | 'database' | 'browser' | 'terminal';
   status: 'idle' | 'running' | 'awaiting_approval' | 'completed' | 'failed' | 'cancelled';
   seed?: string;
   x: number;
@@ -52,7 +52,8 @@ const NODE_COLORS: Record<DagNode['status'], string> = {
 const WORKER_ACCENTS: Record<string, string> = {
   'Agent-A': '#30d158',
   'Agent-B': '#0a84ff',
-  'Agent-C': '#bf5af2',
+  'Agent-C': '#ff9f0a',
+  'Agent-D': '#bf5af2',
 };
 
 export function SwarmDagGraph({ agent, logLines }: SwarmDagGraphProps) {
@@ -62,7 +63,6 @@ export function SwarmDagGraph({ agent, logLines }: SwarmDagGraphProps) {
   const lastLine = logLines[logLines.length - 1] ?? '';
   const isTerminated = ['completed', 'failed', 'cancelled'].includes(agent.status);
 
-  const hasFigma = /figma/i.test(fullText);
   const hasGithub = /github|commit|repo|pull request|pr\b/i.test(fullText);
   const hasDatabase = /database|postgres|sqlite|sql|db\b/i.test(fullText);
   const hasBrowser = /browser|web|scrape|search|playwright|navigate|click|url|https?:\/\//i.test(fullText);
@@ -72,9 +72,8 @@ export function SwarmDagGraph({ agent, logLines }: SwarmDagGraphProps) {
     id: string;
     label: string;
     sublabel: string;
-    type: 'figma' | 'github' | 'database' | 'browser' | 'terminal';
+    type: 'github' | 'database' | 'browser' | 'terminal';
   }> = [];
-  if (hasFigma) detectedMcps.push({ id: 'mcp-figma', label: 'Figma', sublabel: 'Design', type: 'figma' });
   if (hasGithub) detectedMcps.push({ id: 'mcp-github', label: 'GitHub', sublabel: 'Repo', type: 'github' });
   if (hasDatabase) detectedMcps.push({ id: 'mcp-database', label: 'Database', sublabel: 'SQL', type: 'database' });
   if (hasBrowser) detectedMcps.push({ id: 'mcp-browser', label: 'Browser', sublabel: 'Playwright', type: 'browser' });
@@ -84,7 +83,7 @@ export function SwarmDagGraph({ agent, logLines }: SwarmDagGraphProps) {
     detectedMcps.push({ id: 'mcp-generic', label: 'Tools', sublabel: 'MCP', type: 'terminal' });
   }
 
-  const maxAgents = Math.min(3, Math.max(1, agent.max_agents || 1));
+  const maxAgents = Math.min(4, Math.max(1, agent.max_agents || 1));
   const subAgents = Array.from({ length: maxAgents }, (_, i) => `Agent-${String.fromCharCode(65 + i)}`);
 
   const rootStatus: DagNode['status'] = 'completed';
@@ -118,6 +117,17 @@ export function SwarmDagGraph({ agent, logLines }: SwarmDagGraphProps) {
       ? 'running'
       : 'idle';
 
+  const rowCount = Math.max(maxAgents, detectedMcps.length);
+  const gapY = 80;
+  const svgHeight = Math.max(220, rowCount * gapY + 26);
+  const midY = (svgHeight - 18) / 2;
+  const distributeY = (n: number): number[] => {
+    if (n <= 1) return [midY];
+    const totalSpan = (n - 1) * gapY;
+    const startY = midY - totalSpan / 2;
+    return Array.from({ length: n }, (_, i) => startY + i * gapY);
+  };
+
   let currentX = 64;
   const nodes: DagNode[] = [
     {
@@ -131,7 +141,7 @@ export function SwarmDagGraph({ agent, logLines }: SwarmDagGraphProps) {
       type: 'root',
       status: rootStatus,
       x: currentX,
-      y: 110,
+      y: midY,
     },
   ];
 
@@ -143,15 +153,15 @@ export function SwarmDagGraph({ agent, logLines }: SwarmDagGraphProps) {
     type: 'planner',
     status: plannerStatus,
     x: currentX,
-    y: 110,
+    y: midY,
   });
 
   currentX += 160;
-  const subAgentYOffsets =
-    maxAgents === 1 ? [110] : maxAgents === 2 ? [66, 154] : [46, 110, 174];
+  const subAgentYOffsets = distributeY(subAgents.length);
 
   subAgents.forEach((name, i) => {
-    const isActive = agent.status === 'running' && lastLine.includes(name);
+    const persona = getAgentPersona(name);
+    const isActive = agent.status === 'running' && (lastLine.includes(name) || lastLine.includes(persona.name));
     let subStatus: DagNode['status'] = 'idle';
     if (agent.status === 'completed') subStatus = 'completed';
     else if (agent.status === 'failed') subStatus = 'failed';
@@ -161,8 +171,8 @@ export function SwarmDagGraph({ agent, logLines }: SwarmDagGraphProps) {
 
     nodes.push({
       id: name,
-      label: name,
-      sublabel: ['Navigator', 'Analyst', 'Verifier'][i] ?? `Worker ${i + 1}`,
+      label: persona.name,
+      sublabel: persona.role,
       type: 'agent',
       seed: name,
       status: subStatus,
@@ -173,8 +183,7 @@ export function SwarmDagGraph({ agent, logLines }: SwarmDagGraphProps) {
 
   if (detectedMcps.length > 0) {
     currentX += 170;
-    const mcpYOffsets =
-      detectedMcps.length === 1 ? [110] : detectedMcps.length === 2 ? [66, 154] : [46, 110, 174];
+    const mcpYOffsets = distributeY(detectedMcps.length);
 
     detectedMcps.forEach((mcp, i) => {
       const isMcpActive = agent.status === 'running' || agent.status === 'completed';
@@ -187,7 +196,7 @@ export function SwarmDagGraph({ agent, logLines }: SwarmDagGraphProps) {
         mcpType: mcp.type,
         status: isMcpActive ? (agent.status === 'completed' ? 'completed' : 'running') : 'idle',
         x: currentX,
-        y: mcpYOffsets[i] ?? 110,
+        y: mcpYOffsets[i] ?? midY,
       });
     });
   }
@@ -201,7 +210,7 @@ export function SwarmDagGraph({ agent, logLines }: SwarmDagGraphProps) {
       type: 'approval',
       status: approvalStatus,
       x: currentX,
-      y: 110,
+      y: midY,
     });
   }
 
@@ -213,7 +222,7 @@ export function SwarmDagGraph({ agent, logLines }: SwarmDagGraphProps) {
     type: 'synthesizer',
     status: synthesizerStatus,
     x: currentX,
-    y: 110,
+    y: midY,
   });
 
   const edges: DagEdge[] = [];
@@ -262,12 +271,12 @@ export function SwarmDagGraph({ agent, logLines }: SwarmDagGraphProps) {
   }
 
   const svgWidth = currentX + 80;
-  const svgHeight = 220;
 
   return (
-    <div className="relative w-full select-none overflow-x-auto rounded-2xl border border-white/[0.08] bg-white/[0.02] p-4">
+    <div className="relative h-full w-full select-none overflow-x-auto overflow-y-hidden rounded-2xl border border-white/[0.08] bg-white/[0.02] p-3">
       <svg
-        className="h-[216px] w-full min-w-[720px]"
+        className="h-full w-full min-w-[720px]"
+        preserveAspectRatio="xMidYMid meet"
         viewBox={`0 0 ${svgWidth} ${svgHeight}`}
         fill="none"
       >
@@ -361,21 +370,21 @@ export function SwarmDagGraph({ agent, logLines }: SwarmDagGraphProps) {
                 strokeWidth={isHovered || isRunning ? 2 : 1.5}
               />
 
-              {node.type === 'mcp' && node.mcpType === 'figma' ? (
-                <foreignObject x="-9" y="-9" width="18" height="18" className="pointer-events-none">
-                  <svg width="18" height="18" viewBox="0 0 38 57" fill="none">
-                    <path d="M19 28.5C19 23.2533 23.2533 19 28.5 19C33.7467 19 38 23.2533 38 28.5C38 33.7467 33.7467 38 28.5 38C23.2533 38 19 33.7467 19 28.5Z" fill="#1ABCFE"/>
-                    <path d="M0 47.5C0 42.2533 4.25329 38 9.5 38H19V47.5C19 52.7467 14.7467 57 9.5 57C4.25329 57 0 52.7467 0 47.5Z" fill="#0ACF83"/>
-                    <path d="M19 0V19H28.5C33.7467 19 38 14.7467 38 9.5C38 4.25329 33.7467 0 28.5 0H19Z" fill="#FF7262"/>
-                    <path d="M0 9.5C0 14.7467 4.25329 19 9.5 19H19V0H9.5C4.25329 0 0 4.25329 0 9.5Z" fill="#F24E1E"/>
-                    <path d="M0 28.5C0 33.7467 4.25329 38 9.5 38H19V19H9.5C4.25329 19 0 23.2533 0 28.5Z" fill="#A259FF"/>
-                  </svg>
-                </foreignObject>
-              ) : node.type === 'mcp' && node.mcpType === 'github' ? (
+              {node.type === 'mcp' && node.mcpType === 'github' ? (
                 <foreignObject x="-9" y="-9" width="18" height="18" className="pointer-events-none">
                   <svg width="18" height="18" viewBox="0 0 24 24" fill="#ffffff">
                     <path fillRule="evenodd" clipRule="evenodd" d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0112 6.844c.85.004 1.705.115 2.504.337 1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0022 12.017C22 6.484 17.522 2 12 2z"/>
                   </svg>
+                </foreignObject>
+              ) : node.type === 'agent' ? (
+                <foreignObject x="-13" y="-13" width="26" height="26" className="pointer-events-none">
+                  <div className="flex h-full w-full items-center justify-center">
+                    <AgentBotAvatar
+                      agent={node.id}
+                      size={26}
+                      state={node.status === 'running' ? 'working' : 'default'}
+                    />
+                  </div>
                 </foreignObject>
               ) : (
                 <foreignObject x="-9" y="-9" width="18" height="18" className="pointer-events-none">
@@ -384,8 +393,6 @@ export function SwarmDagGraph({ agent, logLines }: SwarmDagGraphProps) {
                       <Target className="size-4 text-white/85" strokeWidth={1.75} />
                     ) : node.type === 'planner' ? (
                       <GitBranch className="size-4 text-white/85" strokeWidth={1.75} />
-                    ) : node.type === 'agent' ? (
-                      <Bot className="size-4" style={{ color: statusColor }} strokeWidth={1.75} />
                     ) : node.type === 'approval' ? (
                       <ShieldCheck className="size-4" style={{ color: statusColor }} strokeWidth={1.75} />
                     ) : node.mcpType === 'database' ? (

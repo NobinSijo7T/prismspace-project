@@ -51,13 +51,15 @@ WORKSPACE_TOOLS = {
 _WORKER_COLORS = {
     "Agent-A": "#30d158",
     "Agent-B": "#0a84ff",
-    "Agent-C": "#bf5af2",
+    "Agent-C": "#ff9f0a",
+    "Agent-D": "#bf5af2",
 }
 
 _DEFAULT_ROLES = {
     "Agent-A": "Architect",
     "Agent-B": "Builder",
-    "Agent-C": "Tester",
+    "Agent-C": "MCP Manager",
+    "Agent-D": "Tester",
 }
 
 _sessions: dict[str, dict[str, Any]] = {}
@@ -150,7 +152,7 @@ def _load_or_none_locked(run_id: str) -> Optional[dict[str, Any]]:
 def _ensure_session_locked(
     run_id: str,
     *,
-    max_agents: int = 3,
+    max_agents: int = 4,
     enabled: bool = True,
     objective: str = "",
 ) -> dict[str, Any]:
@@ -161,7 +163,7 @@ def _ensure_session_locked(
         return existing
 
     workers: dict[str, dict[str, Any]] = {}
-    for i in range(max(1, min(3, max_agents))):
+    for i in range(max(1, min(4, max_agents))):
         wid = f"Agent-{chr(65 + i)}"
         workers[wid] = {
             "id": wid,
@@ -196,7 +198,7 @@ def _ensure_session_locked(
 def init_workspace_session(
     run_id: str,
     *,
-    max_agents: int = 3,
+    max_agents: int = 4,
     objective: str = "",
     assignments: Optional[list[dict[str, Any]]] = None,
 ) -> dict[str, Any]:
@@ -609,6 +611,198 @@ def run_in_workspace(
         )
         return proc.returncode, proc.stdout[:8000], proc.stderr[:4000]
 
+    def _split_shell_chain(cmd: str) -> list[tuple[str, str]]:
+        """Split chained shell commands (`&&`, `;`) outside single/double quotes."""
+        segments: list[tuple[str, str]] = []
+        buf: list[str] = []
+        quote: Optional[str] = None
+        i = 0
+        n = len(cmd)
+        while i < n:
+            ch = cmd[i]
+            if ch in ("'", '"') and (i == 0 or cmd[i - 1] != "\\"):
+                if quote == ch:
+                    quote = None
+                elif quote is None:
+                    quote = ch
+                buf.append(ch)
+                i += 1
+                continue
+            if quote is None:
+                if cmd.startswith("&&", i):
+                    seg = "".join(buf).strip()
+                    if seg:
+                        segments.append((seg, "and"))
+                    buf = []
+                    i += 2
+                    continue
+                if ch == ";":
+                    seg = "".join(buf).strip()
+                    if seg:
+                        segments.append((seg, "seq"))
+                    buf = []
+                    i += 1
+                    continue
+            buf.append(ch)
+            i += 1
+        tail = "".join(buf).strip()
+        if tail:
+            segments.append((tail, "end"))
+        return segments
+
+    def _run_single_command(single_cmd: str) -> tuple[int, str, str, str]:
+        nonlocal rel_paths
+        c_str = single_cmd.strip()
+        if not c_str:
+            return 0, "", "", "shell"
+
+        try:
+            parts = shlex.split(c_str, posix=True)
+        except ValueError:
+            parts = c_str.split()
+        if not parts:
+            return 0, "", "", "shell"
+
+        cmd_name = parts[0].lower()
+
+        if cmd_name in ("clear", "cls"):
+            return 0, "", "", "shell"
+
+        if cmd_name in ("ls", "dir"):
+            files_list = sorted(
+                str(p.relative_to(ws_dir)).replace("\\", "/")
+                for p in ws_dir.rglob("*")
+                if p.is_file() and p.name != _STATE_FILENAME
+            )
+            return 0, "\n".join(files_list) if files_list else "(empty workspace)", "", "shell"
+
+        if cmd_name == "cat" and len(parts) >= 2:
+            rel = _safe_rel_path(parts[1])
+            target = (ws_dir / rel).resolve() if rel else None
+            if not target or not str(target).startswith(str(ws_dir)) or not target.is_file():
+                return 1, "", f"cat: {parts[1]}: No such file in workspace", "shell"
+            return 0, target.read_text(encoding="utf-8", errors="replace")[:8000], "", "shell"
+
+        if cmd_name == "pwd":
+            return 0, str(ws_dir), "", "shell"
+
+        if cmd_name in ("python", "python3", "py") and len(parts) >= 2:
+            c, o, e = _exec([sys.executable, *parts[1:]], stdin_text or None)
+            return c, o, e, "python"
+
+        if cmd_name == "node":
+            node_bin = shutil.which("node")
+            if not node_bin:
+                raise RuntimeError("Node.js is not installed on PATH.")
+            c, o, e = _exec([node_bin, *parts[1:]], stdin_text or None)
+            return c, o, e, "javascript"
+
+        if cmd_name in ("gcc", "cc", "g++", "javac", "java"):
+            bin_path = shutil.which(cmd_name)
+            if not bin_path:
+                raise RuntimeError(f"{cmd_name} is not installed on PATH.")
+            c, o, e = _exec([bin_path, *parts[1:]], stdin_text or None)
+            if c == 0 and cmd_name in ("gcc", "cc", "g++") and not o:
+                o = f"Compiled cleanly ({c_str})."
+            return c, o, e, ("c" if cmd_name in ("gcc", "cc") else "cpp" if cmd_name == "g++" else "java")
+
+        if cmd_name in ("check", "verify", "lint", "test", "run"):
+            target_arg = _safe_rel_path(parts[1]) if len(parts) >= 2 else chosen_rel
+            t_ext = pathlib.Path(target_arg or "").suffix.lower()
+            if t_ext == ".c":
+                gcc_bin = shutil.which("gcc")
+                if not gcc_bin:
+                    raise RuntimeError("gcc compiler is not installed on PATH.")
+                c_files = [p for p in rel_paths if p.lower().endswith(".c")] or [target_arg or "main.c"]
+                exe_path = str(ws_dir / ("main.exe" if os.name == "nt" else "main.out"))
+                cc_code, cc_out, cc_err = _exec([gcc_bin, *c_files, "-o", exe_path])
+                if cc_code != 0:
+                    return cc_code, cc_out, cc_err or "C compilation failed", "c"
+                if cmd_name == "run":
+                    c, o, e = _exec([exe_path], stdin_text or None)
+                    return c, o, e, "c"
+                return 0, f"Compiled {', '.join(c_files)} cleanly.", "", "c"
+            if t_ext in (".cpp", ".cc", ".cxx"):
+                gpp_bin = shutil.which("g++")
+                if not gpp_bin:
+                    raise RuntimeError("g++ compiler is not installed on PATH.")
+                cpp_files = [p for p in rel_paths if p.lower().endswith((".cpp", ".cc", ".cxx"))] or [target_arg or "main.cpp"]
+                exe_path = str(ws_dir / ("main.exe" if os.name == "nt" else "main.out"))
+                cc_code, cc_out, cc_err = _exec([gpp_bin, "-std=c++17", *cpp_files, "-o", exe_path])
+                if cc_code != 0:
+                    return cc_code, cc_out, cc_err or "C++ compilation failed", "cpp"
+                if cmd_name == "run":
+                    c, o, e = _exec([exe_path], stdin_text or None)
+                    return c, o, e, "cpp"
+                return 0, f"Compiled {', '.join(cpp_files)} cleanly.", "", "cpp"
+            if t_ext == ".py":
+                c, o, e = _exec([sys.executable, target_arg or "main.py"], stdin_text or None)
+                return c, o, e, "python"
+            if t_ext in (".js", ".mjs"):
+                node_bin = shutil.which("node")
+                if not node_bin:
+                    raise RuntimeError("Node.js is not installed on PATH.")
+                if cmd_name in ("check", "verify", "lint"):
+                    c, o, e = _exec([node_bin, "--check", target_arg or "index.js"])
+                    if c == 0 and not o:
+                        o = f"Syntax check passed ({target_arg or 'index.js'})."
+                    return c, o, e, "javascript"
+                c, o, e = _exec([node_bin, target_arg or "index.js"], stdin_text or None)
+                return c, o, e, "javascript"
+            if t_ext == ".java":
+                javac_bin = shutil.which("javac")
+                java_bin = shutil.which("java")
+                if not javac_bin or not java_bin:
+                    raise RuntimeError("JDK (javac/java) is not installed on PATH.")
+                java_files = [p for p in rel_paths if p.lower().endswith(".java")] or [target_arg or "Main.java"]
+                jc_code, jc_out, jc_err = _exec([javac_bin, *java_files])
+                if jc_code != 0:
+                    return jc_code, jc_out, jc_err or "Java compilation failed", "java"
+                if cmd_name in ("check", "verify", "lint"):
+                    return 0, f"Compiled {', '.join(java_files)} cleanly.", "", "java"
+                main_class = pathlib.Path(target_arg or "Main.java").stem
+                for jf in java_files:
+                    txt = (ws_dir / jf).read_text(encoding="utf-8", errors="replace")
+                    if "public static void main" in txt:
+                        m = re.search(r"public\s+class\s+([A-Za-z_]\w*)", txt) or re.search(r"class\s+([A-Za-z_]\w*)", txt)
+                        main_class = m.group(1) if m else pathlib.Path(jf).stem
+                        break
+                c, o, e = _exec([java_bin, main_class], stdin_text or None)
+                return c, o, e, "java"
+            ok_web, w_out, w_err = _validate_web_workspace(ws_dir, rel_paths)
+            return (0 if ok_web else 1), w_out, w_err, "web"
+
+        # Handle executing compiled binaries in workspace (e.g. ./main, ./main.exe, main.exe, a.out)
+        cand_name = parts[0]
+        stripped_name = cand_name[2:] if cand_name.startswith(("./", ".\\")) else cand_name
+        exe_candidates = [ws_dir / stripped_name]
+        if os.name == "nt" and not stripped_name.lower().endswith(".exe"):
+            exe_candidates.insert(0, ws_dir / f"{stripped_name}.exe")
+        if stripped_name == "a.out" and os.name == "nt":
+            exe_candidates.insert(0, ws_dir / "a.exe")
+        for candidate in exe_candidates:
+            resolved = candidate.resolve()
+            if str(resolved).startswith(str(ws_dir)) and resolved.is_file():
+                c, o, e = _exec([str(resolved), *parts[1:]], stdin_text or None)
+                return c, o, e, "c"
+
+        # Safe fallback in host shell inside isolated workspace
+        shell_cmd = c_str
+        if os.name == "nt":
+            shell_cmd = re.sub(r"(^|\s)\./([A-Za-z0-9_.-]+)", r"\1\2", shell_cmd)
+        proc = subprocess.run(
+            shell_cmd,
+            cwd=str(ws_dir),
+            shell=True,
+            input=stdin_text or None,
+            capture_output=True,
+            text=True,
+            timeout=15,
+            encoding="utf-8",
+            errors="replace",
+        )
+        return proc.returncode, proc.stdout[:8000], proc.stderr[:4000], lang
+
     try:
         ext = pathlib.Path(chosen_rel or "").suffix.lower()
         code = 0
@@ -628,41 +822,19 @@ def run_in_workspace(
                     "stderr": "Command blocked by workspace sandbox policy.",
                     "duration_ms": 0,
                 }
-            parts = shlex.split(cmd_str, posix=(os.name != "nt"))
-            cmd_name = parts[0].lower() if parts else ""
-            if cmd_name in ("python", "python3", "py") and len(parts) >= 2:
-                lang = "python"
-                code, out, err = _exec([sys.executable, *parts[1:]], stdin_text or None)
-            elif cmd_name == "node":
-                node_bin = shutil.which("node")
-                if not node_bin:
-                    raise RuntimeError("Node.js is not installed on PATH.")
-                lang = "javascript"
-                code, out, err = _exec([node_bin, *parts[1:]], stdin_text or None)
-            elif cmd_name in ("gcc", "cc", "g++", "javac", "java"):
-                bin_path = shutil.which(cmd_name)
-                if not bin_path:
-                    raise RuntimeError(f"{cmd_name} is not installed on PATH.")
-                lang = cmd_name
-                code, out, err = _exec([bin_path, *parts[1:]], stdin_text or None)
-            elif cmd_name in ("check", "verify", "lint", "test") and ext in (".html", ".htm", ".css", ".tsx", ".jsx", ".js"):
-                lang = "web"
-                ok_web, out, err = _validate_web_workspace(ws_dir, rel_paths)
-                code = 0 if ok_web else 1
-            else:
-                # Run safe shell command inside isolated workspace directory
-                proc = subprocess.run(
-                    cmd_str,
-                    cwd=str(ws_dir),
-                    shell=True,
-                    input=stdin_text or None,
-                    capture_output=True,
-                    text=True,
-                    timeout=15,
-                    encoding="utf-8",
-                    errors="replace",
-                )
-                code, out, err = proc.returncode, proc.stdout[:8000], proc.stderr[:4000]
+            segments = _split_shell_chain(cmd_str)
+            out_chunks: list[str] = []
+            err_chunks: list[str] = []
+            for seg_cmd, joiner in segments:
+                code, seg_out, seg_err, lang = _run_single_command(seg_cmd)
+                if seg_out:
+                    out_chunks.append(seg_out)
+                if seg_err:
+                    err_chunks.append(seg_err)
+                if joiner == "and" and code != 0:
+                    break
+            out = "\n".join(out_chunks)[:8000]
+            err = "\n".join(err_chunks)[:4000]
         elif ext == ".py":
             lang = "python"
             code, out, err = _exec([sys.executable, chosen_rel or "main.py"], stdin_text or None)

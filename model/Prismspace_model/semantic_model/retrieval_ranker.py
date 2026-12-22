@@ -75,6 +75,46 @@ def _encode_normalized(vectorizer: Any, texts: list[str]) -> np.ndarray:
     return matrix / norms
 
 
+def _extract_comparison_targets(objective: str) -> tuple[bool, str | None, str | None]:
+    """Detect comparison prompts and extract `(subject_a, subject_b)` when two subjects are named."""
+    text = re.sub(r"\s+", " ", (objective or "").strip()).strip(" .?!")
+    if not text:
+        return False, None, None
+
+    is_comp = bool(
+        re.search(
+            r"\b(compare|comparison|versus|vs\.?|difference(?:s)?\s+between|pros\s+and\s+cons|trade-?offs?)\b",
+            text,
+            re.IGNORECASE,
+        )
+    )
+    if not is_comp:
+        return False, None, None
+
+    # Pattern 1: "compare A and/with/to/vs B [optional shared context]"
+    # or "difference(s) between A and B"
+    m = re.match(
+        r"^(?:please\s+|can you\s+)?(?:compare|comparison(?:\s+of)?|differences?\s+between)\s+(.+?)\s+(?:and|with|to|vs\.?|versus)\s+(.+)$",
+        text,
+        flags=re.IGNORECASE,
+    )
+    if m:
+        left = m.group(1).strip(" ,.;:")
+        right = m.group(2).strip(" ,.;:")
+        if left and right:
+            return True, left, right
+
+    # Pattern 2: "A vs B" / "A versus B"
+    m_vs = re.match(r"^(.+?)\s+(?:vs\.?|versus)\s+(.+)$", text, flags=re.IGNORECASE)
+    if m_vs:
+        left = m_vs.group(1).strip(" ,.;:")
+        right = m_vs.group(2).strip(" ,.;:")
+        if left and right:
+            return True, left, right
+
+    return True, None, None
+
+
 def _split_prompt_into_clauses(objective: str) -> list[str]:
     """Split a prompt into ordered sub-task clauses while preserving URLs."""
     text = (objective or "").strip()
@@ -189,7 +229,7 @@ _CODING_OBJECTIVE_RE = re.compile(
 
 _BROWSER_FETCH_RE = re.compile(
     r"(https?://|www\.|\b("
-    r"browser|playwright|scrape|crawl|duckduckgo|browse|open\s+site|visit\s+site|"
+    r"browser|playwright|scrape|crawl|bing|duckduckgo|browse|open\s+site|visit\s+site|"
     r"fetch\s+(?:live|from|data|info|information|web|online|latest|current|news|prices?|weather)|"
     r"look\s*up\s+(?:online|on\s+the\s+web)|search\s+(?:the\s+web|online|internet|google)|"
     r"live\s+(?:price|weather|news|stock|data)|latest\s+(?:news|version|release|stats|prices?)|"
@@ -230,16 +270,18 @@ def _detect_program_kind(objective: str) -> str:
 
 def plan_tasks_semantically(
     objective: str,
-    max_agents: int = 3,
+    max_agents: int = 4,
     artifacts_dir: Path | None = None,
 ) -> dict[str, Any]:
     """
     Use the trained semantic model (`faiss.index` + `faiss.vectorizer.joblib`) to:
-      1. Decompose the user prompt into per-agent subtasks.
+      1. Decompose the user prompt into per-agent subtasks (up to 4 workers:
+         Agent-A Navigator, Agent-B Analyst, Agent-C MCP Manager / Distributed,
+         Agent-D Verifier).
       2. Compute cross-task semantic similarity and FAISS nearest-neighbor overlap.
       3. Decide whether agents should collaborate in `code_workspace`, `same_tab`, or `separate_tabs`.
     """
-    count = max(1, min(3, int(max_agents or 3)))
+    count = max(1, min(4, int(max_agents or 4)))
     ranker = RetrievalRanker()
     bundle = _load_semantic_artifacts(artifacts_dir)
 
@@ -251,13 +293,24 @@ def plan_tasks_semantically(
     clauses = _split_prompt_into_clauses(objective)
     prompt_sem = ranker.query(objective, top_k=5, artifacts_dir=artifacts_dir)
 
+    is_comp, comp_a, comp_b = _extract_comparison_targets(objective)
+    # Build directives only count as coding when the user asks to create/write code rather than compare technologies
+    explicit_build = bool(
+        re.search(r"\b(create|build|write|implement|develop|code|generate)\s+(?:a|an|the|me)?\b", objective or "", re.IGNORECASE)
+    )
+
     # Query semantic corpus neighbors + direct language/coding check without needing web fetch
     needs_fetch = bool(urls or _BROWSER_FETCH_RE.search(objective or ""))
-    is_coding = bool(_CODING_OBJECTIVE_RE.search(objective or "")) and not needs_fetch
+    is_coding = bool(_CODING_OBJECTIVE_RE.search(objective or "")) and not needs_fetch and (not is_comp or explicit_build)
 
     if is_coding:
         prog_kind = _detect_program_kind(objective)
-        code_roles = [("Agent-A", "Architect"), ("Agent-B", "Builder"), ("Agent-C", "Tester & Reviewer")]
+        code_roles = [
+            ("Agent-A", "Architect"),
+            ("Agent-B", "Builder"),
+            ("Agent-C", "MCP Manager"),
+            ("Agent-D", "Tester & Reviewer"),
+        ]
         ext_hint = {
             "python": "main.py & test_main.py",
             "java": "Main.java",
@@ -269,7 +322,8 @@ def plan_tasks_semantically(
         subtasks_map = [
             f"Design architecture, clean file layout ({ext_hint}), edge cases, and test cases for: {objective.strip()}",
             f"Write complete, clean, runnable {prog_kind.upper()} code files with filepath comments for: {objective.strip()}",
-            f"Run, test, and verify the {prog_kind.upper()} program solely in Code Workspace (`workspace_run`) and emit the final verified files for: {objective.strip()}",
+            f"Manage MCP lookups (GitHub/SQLite/Memory if relevant) AND distribute complex helper/utility modules & edge-case tests in parallel with Agent-A/Agent-B for: {objective.strip()}",
+            f"Run, test, and verify the {prog_kind.upper()} program solely in Code Workspace (`workspace_run`) across Agent-A, Agent-B, and Agent-C work for: {objective.strip()}",
         ]
         assignments = []
         for idx in range(count):
@@ -306,7 +360,13 @@ def plan_tasks_semantically(
             },
         }
 
-    roles = [("Agent-A", "Navigator"), ("Agent-B", "Analyst"), ("Agent-C", "Verifier")]
+    roles = [
+        ("Agent-A", "Navigator"),
+        ("Agent-B", "Analyst"),
+        ("Agent-C", "MCP Manager"),
+        ("Agent-D", "Verifier"),
+    ]
+    is_complex_task = len(clauses) >= 3 or len((objective or "").split()) >= 14 or is_comp or len(urls) >= 3
 
     # Assign subtasks across active agents
     assignments: list[dict[str, Any]] = []
@@ -322,18 +382,61 @@ def plan_tasks_semantically(
     else:
         for idx in range(count):
             worker, role = roles[idx]
-            if idx < len(clauses):
+            if worker == "Agent-D":
+                if is_comp:
+                    subtask = (
+                        f"Cross-verify Agent-A, Agent-B, and Agent-C's independent searches & MCP findings, fact-check discrepancies in Tab 4, "
+                        f"and synthesize an accurate side-by-side comparison for: {objective[:140]}"
+                    )
+                else:
+                    subtask = (
+                        f"Verify results across Agent-A, Agent-B, and Agent-C (MCP Manager) and synthesize final answer for: {objective[:140]}"
+                    )
+            elif worker == "Agent-C":
+                overflow_clause = clauses[2] if len(clauses) >= 3 else ""
+                if is_complex_task:
+                    overflow_note = (
+                        f" Also handle distributed overflow work in parallel with Agent-A & Agent-B: {overflow_clause}"
+                        if overflow_clause
+                        else " Also take an independent distributed verification/search sub-angle in parallel with Agent-A & Agent-B because the task is complex."
+                    )
+                else:
+                    overflow_note = ""
+                subtask = (
+                    f"Manage active MCP connections (Gmail, Drive, Docs, Sheets, Calendar, GitHub, SQLite, Memory) "
+                    f"to retrieve any relevant context for: {objective[:140]}.{overflow_note}"
+                )
+            elif is_comp and idx == 0:
+                if comp_a:
+                    subtask = (
+                        f"Independently search and gather verified facts, specs, strengths, and metrics specifically for '{comp_a}' "
+                        f"to answer: {objective.strip()}"
+                    )
+                else:
+                    subtask = (
+                        f"Search Angle 1 (Primary/Official Sources): independently search benchmarks, official specs, and core facts for: {objective.strip()}"
+                    )
+            elif is_comp and idx == 1:
+                if comp_b:
+                    subtask = (
+                        f"Separately search and gather verified facts, specs, strengths, and metrics specifically for '{comp_b}' "
+                        f"(independent of Agent-A) to answer: {objective.strip()}"
+                    )
+                else:
+                    subtask = (
+                        f"Search Angle 2 (Reviews/Counterpoints/Alternatives): separately search real-world trade-offs, critiques, and alternatives "
+                        f"(independent of Agent-A) for: {objective.strip()}"
+                    )
+            elif idx < len(clauses):
                 subtask = clauses[idx]
-            elif idx == count - 1:
-                subtask = f"Verify results across prior steps and synthesize final answer for: {objective[:140]}"
             else:
-                subtask = f"Analyze and extract structured findings / MCP context for: {objective[:140]}"
+                subtask = f"Analyze and extract structured findings for: {objective[:140]}"
 
             if len(urls) >= count:
                 target_url = urls[idx]
-            elif len(urls) == 2 and idx < 2:
+            elif idx < len(urls):
                 target_url = urls[idx]
-            elif urls:
+            elif urls and idx < 2:
                 target_url = urls[0]
             else:
                 target_url = None
@@ -384,7 +487,7 @@ def plan_tasks_semantically(
         re.search(r"\b(same tab|single tab|shared tab|same page|one tab)\b", lower_obj)
     )
     comparative_multi = bool(
-        re.search(r"\b(compare|versus|vs\.?|difference between)\b", lower_obj)
+        is_comp or re.search(r"\b(compare|versus|vs\.?|difference between)\b", lower_obj)
     )
     sequential_same_page = bool(
         re.search(
@@ -396,6 +499,12 @@ def plan_tasks_semantically(
     if count == 1:
         tab_mode = "same_tab"
         reason = "Single-agent run uses one active browser tab."
+    elif comparative_multi:
+        tab_mode = "separate_tabs"
+        reason = (
+            "Comparative objective: Agent-A (Tab 1) and Agent-B (Tab 2) search two separate paths independently, "
+            "Agent-C retrieves MCP context/distributed info, and Agent-D verifies and synthesizes the comparison."
+        )
     elif explicit_same and not explicit_separate and len(urls) <= 1:
         tab_mode = "same_tab"
         reason = (
@@ -434,6 +543,8 @@ def plan_tasks_semantically(
 
     return {
         "tab_mode": tab_mode,
+        "comparative": comparative_multi,
+        "complex_distributed": is_complex_task,
         "reason": reason,
         "urls": urls,
         "clauses": clauses,

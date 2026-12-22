@@ -264,7 +264,7 @@ export async function createAgent(payload: CreateAgentPayload): Promise<SwarmAge
       model: payload.model ?? 'nvidia/nemotron-3.5-lightning-30b-a3b',
       provider: payload.provider ?? 'nvidia',
       api_key: payload.api_key ?? undefined,
-      max_agents: payload.max_agents ?? 3,
+      max_agents: payload.max_agents ?? 4,
       human_in_loop: payload.human_in_loop ?? true,
       chat_history: payload.chat_history ?? [],
       user_id: payload.user_id ?? getGmailUserId() ?? undefined,
@@ -383,6 +383,38 @@ export async function approveAgent(
   capturePrismEvent('agent_approval_decided', { approved });
 }
 
+export interface SwarmAttachment {
+  name: string;
+  mime_type: string;
+  size: number;
+  kind: 'image' | 'text' | 'binary';
+  data_url?: string;
+  text_content?: string;
+  base64?: string;
+}
+
+export async function replyToAgent(
+  id: string,
+  payload: {
+    message: string;
+    attachments?: SwarmAttachment[];
+    api_key?: string;
+    worker_models?: Array<{ model: string; provider: ModelProvider; api_key?: string }>;
+  },
+): Promise<SwarmAgent> {
+  const res = await fetch(`${BASE}/agents/${id}/reply`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.detail ?? `Reply failed: ${res.status}`);
+  capturePrismEvent('agent_reply_sent', {
+    attachments: payload.attachments?.length ?? 0,
+  });
+  return data as SwarmAgent;
+}
+
 export interface SwarmCheckpoint {
   checkpoint_id: string;
   step: number;
@@ -393,6 +425,7 @@ export interface SwarmCheckpoint {
   has_out_a?: boolean;
   has_out_b?: boolean;
   has_out_c?: boolean;
+  has_out_d?: boolean;
   has_final?: boolean;
   created_at?: string | null;
 }
@@ -470,6 +503,34 @@ export async function removeMcpToken(payload: {
     body: JSON.stringify(payload),
   });
   if (!res.ok) throw new Error(`Failed to remove MCP token: ${res.status}`);
+}
+
+export async function pickMcpDirectory(): Promise<{
+  path: string | null;
+  cancelled: boolean;
+}> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 125_000);
+  try {
+    const res = await fetch(`${BASE}/mcp/pick-directory`, {
+      method: 'POST',
+      cache: 'no-store',
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      let detail = `Failed to open folder picker: ${res.status}`;
+      try {
+        const body = (await res.json()) as { detail?: string; error?: string };
+        detail = body.detail || body.error || detail;
+      } catch {
+        // ignore JSON parse errors
+      }
+      throw new Error(detail);
+    }
+    return (await res.json()) as { path: string | null; cancelled: boolean };
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 // ── Health ────────────────────────────────────────────────────────────────────

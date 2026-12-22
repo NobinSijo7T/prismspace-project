@@ -10,14 +10,13 @@
  * Comprehensive Catalog & Brand Asset Registry for Model Context Protocol (MCP) Servers.
  * Powers the MCP Hub in AgentSwarm with authentic brand vector logos,
  * capabilities, environment keys, and tool manifests for:
- *   1. Figma
- *   2. Google Drive
- *   3. Gmail
- *   4. GitHub
- *   5. Filesystem
- *   6. Terminal (Built-in)
- *   7. SQLite (Built-in)
- *   8. Memory Store (Built-in)
+ *   1. Google Drive
+ *   2. Gmail
+ *   3. GitHub
+ *   4. Filesystem
+ *   5. Terminal (Built-in)
+ *   6. SQLite (Built-in)
+ *   7. Memory Store (Built-in)
  */
 
 import React, { type ReactNode } from 'react';
@@ -61,18 +60,6 @@ export interface McpServerMeta {
 }
 
 // ── Official Brand Vector Logos ───────────────────────────────────────────────
-
-export function FigmaLogo({ className = 'size-5' }: { className?: string }) {
-  return (
-    <svg viewBox="0 0 38 57" fill="none" className={className} xmlns="http://www.w3.org/2000/svg">
-      <path d="M19 28.5C19 23.2533 23.2533 19 28.5 19C33.7467 19 38 23.2533 38 28.5C38 33.7467 33.7467 38 28.5 38C23.2533 38 19 33.7467 19 28.5Z" fill="#1ABCFE" />
-      <path d="M0 47.5C0 42.2533 4.25329 38 9.5 38H19V47.5C19 52.7467 14.7467 57 9.5 57C4.25329 57 0 52.7467 0 47.5Z" fill="#0ACF83" />
-      <path d="M19 0V19H28.5C33.7467 19 38 14.7467 38 9.5C38 4.25329 33.7467 0 28.5 0H19Z" fill="#FF7262" />
-      <path d="M0 9.5C0 14.7467 4.25329 19 9.5 19H19V0H9.5C4.25329 0 0 4.25329 0 9.5Z" fill="#F24E1E" />
-      <path d="M0 28.5C0 33.7467 4.25329 38 9.5 38H19V19H9.5C4.25329 19 0 23.2533 0 28.5Z" fill="#A259FF" />
-    </svg>
-  );
-}
 
 export function GoogleDriveLogo({ className = 'size-5' }: { className?: string }) {
   return (
@@ -162,67 +149,6 @@ export function BrowserLogo({ className = 'size-5' }: { className?: string }) {
 // ── MCP Server Definitions ───────────────────────────────────────────────────
 
 export const MCP_SERVER_REGISTRY: Record<string, McpServerMeta> = {
-  figma: {
-    id: 'figma',
-    name: 'figma',
-    displayName: 'Figma',
-    subtitle: 'Design System & Dev Mode',
-    category: 'design',
-    transport: 'stdio',
-    defaultCommand: 'npx',
-    defaultArgs: ['-y', '@modelcontextprotocol/server-figma'],
-    description: 'Inspect Figma designs, components, styles, dev mode specs, and export production assets.',
-    longDescription:
-      'Empower swarm agents to read live Figma canvases, inspect frames, extract design tokens, colors, typographies, and generate component code directly from design links.',
-    primaryEnvKey: 'FIGMA_API_TOKEN',
-    envKeys: [
-      {
-        key: 'FIGMA_API_TOKEN',
-        label: 'Personal Access Token',
-        description: 'Generated from Figma Settings > Security > Personal access tokens',
-        placeholder: 'figd_...',
-        recommended: true,
-      },
-      {
-        key: 'FIGMA_PERSONAL_ACCESS_TOKEN',
-        label: 'Alternative Access Token Key',
-        description: 'Compatible alias for Figma authentication token',
-        placeholder: 'figd_...',
-      },
-    ],
-    capabilities: ['Frames & Layers', 'Dev Mode Specs', 'Design Tokens', 'Asset Export', 'Variables'],
-    tools: [
-      {
-        name: 'figma_get_file',
-        signature: 'get_file(file_key, depth?)',
-        description: 'Read complete document structure, frames, and components from a Figma file URL.',
-        example: '{"tool": "figma_get_file", "arguments": {"file_key": "xY892klA"}}',
-      },
-      {
-        name: 'figma_get_file_nodes',
-        signature: 'get_file_nodes(file_key, ids[])',
-        description: 'Get detailed node geometry, styles, and layout properties for specific frame IDs.',
-        example: '{"tool": "figma_get_file_nodes", "arguments": {"file_key": "xY892klA", "ids": ["0:1"]}}',
-      },
-      {
-        name: 'figma_get_image',
-        signature: 'get_image(file_key, ids[], format)',
-        description: 'Render and export frames or components as SVG or PNG images.',
-        example: '{"tool": "figma_get_image", "arguments": {"file_key": "xY892klA", "ids": ["1:2"], "format": "svg"}}',
-      },
-      {
-        name: 'figma_get_comments',
-        signature: 'get_comments(file_key)',
-        description: 'Retrieve design review comments and annotations from the canvas.',
-        example: '{"tool": "figma_get_comments", "arguments": {"file_key": "xY892klA"}}',
-      },
-    ],
-    brandColor: '#F24E1E',
-    glowColor: 'rgba(242, 78, 30, 0.35)',
-    badgeText: 'Design Sync',
-    docsUrl: 'https://www.figma.com/developers/api#access-tokens',
-  },
-
   google_drive: {
     id: 'google_drive',
     name: 'google_drive',
@@ -719,9 +645,8 @@ export const MCP_SERVER_REGISTRY: Record<string, McpServerMeta> = {
   },
 };
 
-// The 5 primary featured MCP servers requested by the user
+// The primary featured MCP servers
 export const FEATURED_MCP_SERVER_IDS = [
-  'figma',
   'google_drive',
   'gmail',
   'github',
@@ -785,11 +710,23 @@ export function getMcpServerMeta(serverName: string): McpServerMeta {
   };
 }
 
+export function GoogleLogo({ className = 'size-5' }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" className={className} fill="none" aria-hidden="true">
+      <path d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z" fill="#4285F4" />
+      <path d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" fill="#34A853" />
+      <path d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l3.66-2.84z" fill="#FBBC05" />
+      <path d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z" fill="#EA4335" />
+    </svg>
+  );
+}
+
 export function renderMcpServerIcon(serverId: string, className = 'size-5'): ReactNode {
   const normalized = serverId.toLowerCase().replace(/[\s-]/g, '_');
   switch (normalized) {
-    case 'figma':
-      return <FigmaLogo className={className} />;
+    case 'google':
+    case 'google_workspace':
+      return <GoogleLogo className={className} />;
     case 'google_drive':
     case 'gdrive':
       return <GoogleDriveLogo className={className} />;
@@ -822,7 +759,6 @@ export function getMcpServerForEnvKey(envKey: string): McpServerMeta | undefined
       return server;
     }
   }
-  if (upper.includes('FIGMA')) return MCP_SERVER_REGISTRY.figma;
   if (upper.includes('DRIVE') || upper.includes('GDRIVE')) return MCP_SERVER_REGISTRY.google_drive;
   if (upper.includes('GMAIL')) return MCP_SERVER_REGISTRY.gmail;
   if (upper.includes('GITHUB') || upper.includes('GH_')) return MCP_SERVER_REGISTRY.github;

@@ -1,13 +1,4 @@
 {
-  "figma": {
-    "transport": "stdio",
-    "command": "npx",
-    "args": ["-y", "@modelcontextprotocol/server-figma"],
-    "description": "Inspect Figma design files, components, styles, design tokens, and export vector/raster assets.",
-    "env": {
-      "FIGMA_API_TOKEN": "${FIGMA_API_TOKEN}"
-    }
-  },
   "google_drive": {
     "transport": "stdio",
     "command": "npx",

@@ -351,7 +351,7 @@ function pickModelForRole(
  */
 export function getIntelligentByokWorkerModels(
   keysMap?: Record<string, string>,
-  count = 3,
+  count = 4,
 ): string[] {
   const keys = keysMap ?? getAllStoredApiKeys();
   const configured = BYOK_PROVIDERS
@@ -363,7 +363,7 @@ export function getIntelligentByokWorkerModels(
     return Array.from({ length: count }, () => fallback);
   }
 
-  const roles: ('planner' | 'analyst' | 'verifier')[] = ['planner', 'analyst', 'verifier'];
+  const roles: ('planner' | 'analyst' | 'verifier')[] = ['planner', 'analyst', 'analyst', 'verifier'];
   const usedProviders = new Set<ByokProviderId>();
   const usedModels = new Set<string>();
   const assigned: string[] = [];

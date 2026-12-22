@@ -72,16 +72,16 @@ export const AGENT_COLOR_PALETTES: Record<
     c3: 'oklch(70% 0.22 290)', // Indigo
   },
   'agent-c': {
-    bg: 'oklch(15% 0.04 320)',
-    c1: 'oklch(74% 0.26 320)', // Neon Pink / Purple
-    c2: 'oklch(78% 0.22 350)', // Hot Pink
-    c3: 'oklch(70% 0.24 280)', // Violet
+    bg: 'oklch(15% 0.04 55)',
+    c1: 'oklch(76% 0.22 60)',  // Warm Amber (MCP Manager)
+    c2: 'oklch(80% 0.20 75)',
+    c3: 'oklch(70% 0.22 40)',
   },
   'agent-d': {
-    bg: 'oklch(15% 0.04 40)',
-    c1: 'oklch(75% 0.26 40)',  // Sunset Amber / Orange
-    c2: 'oklch(80% 0.22 65)',  // Gold
-    c3: 'oklch(70% 0.24 15)',  // Crimson
+    bg: 'oklch(15% 0.04 310)',
+    c1: 'oklch(74% 0.25 315)', // Purple (Verifier)
+    c2: 'oklch(78% 0.22 340)',
+    c3: 'oklch(70% 0.23 285)',
   },
   'agent-e': {
     bg: 'oklch(15% 0.04 190)',

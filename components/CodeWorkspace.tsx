@@ -18,8 +18,10 @@ import {
   TerminalSquare,
   X,
 } from 'lucide-react';
-import { runCodeWorkspace, type AgentWorkspaceState } from '@/lib/agent-swarm-client';
+import { runCodeWorkspace, type AgentWorkspaceState, type SwarmAttachment } from '@/lib/agent-swarm-client';
 import { cn } from '@/lib/utils';
+import { AgentBotAvatar, getAgentDisplayName } from './AgentBotAvatar';
+import { SwarmReplyBar } from './SwarmReplyBar';
 
 export interface WorkspaceFile {
   path: string;
@@ -42,12 +44,15 @@ interface CodeWorkspaceProps {
   liveWorkspace?: AgentWorkspaceState | null;
   isLiveRun?: boolean;
   onSaveFile?: (path: string, content: string) => void;
+  onReply?: (message: string, attachments: SwarmAttachment[]) => Promise<void> | void;
+  replyBusy?: boolean;
 }
 
 const WORKER_DOT_COLORS: Record<string, string> = {
   'Agent-A': '#30d158',
   'Agent-B': '#0a84ff',
-  'Agent-C': '#bf5af2',
+  'Agent-C': '#ff9f0a',
+  'Agent-D': '#bf5af2',
   User: '#ffd60a',
 };
 
@@ -225,6 +230,8 @@ export function CodeWorkspace({
   liveWorkspace = null,
   isLiveRun = false,
   onSaveFile,
+  onReply,
+  replyBusy = false,
 }: CodeWorkspaceProps) {
   const [files, setFiles] = useState<WorkspaceFile[]>(
     workspaceFiles && workspaceFiles.length > 0 ? workspaceFiles : STARTER_FILES,
@@ -375,10 +382,66 @@ export function CodeWorkspace({
 
   const activeFile = files.find((file) => file.path === activePath) ?? files[0];
   const isRunnableProgram = /\.(py|js|mjs|c|cpp|cc|cxx|java)$/i.test(activeFile?.path || '');
-  const previewDocument = useMemo(
-    () => files.find((file) => file.path === 'index.html')?.content ?? '',
-    [files],
-  );
+  const previewDocument = useMemo(() => {
+    const htmlFile =
+      files.find((file) => file.path === 'index.html') ??
+      files.find((file) => /\.html?$/i.test(file.path));
+    if (!htmlFile) return '';
+
+    const normalizeLocalRef = (href: string) =>
+      href.trim().replace(/^\.\//, '').replace(/^\/+/, '').split(/[?#]/)[0];
+
+    const findWorkspaceAsset = (ref: string) => {
+      const clean = normalizeLocalRef(ref);
+      const base = clean.split('/').pop();
+      return files.find(
+        (f) =>
+          f.path === clean ||
+          f.path.replace(/^\/+/, '') === clean ||
+          (base && f.path.split('/').pop() === base),
+      );
+    };
+
+    const inlinedCssPaths = new Set<string>();
+    let doc = htmlFile.content;
+
+    // Inline local <link rel="stylesheet" href="..."> references so iframe srcDoc applies real styles
+    doc = doc.replace(/<link\b([^>]*?)>/gi, (tag, attrs) => {
+      const hrefMatch = attrs.match(/\bhref\s*=\s*["']([^"']+)["']/i);
+      const relMatch = attrs.match(/\brel\s*=\s*["']([^"']+)["']/i);
+      const href = hrefMatch?.[1] || '';
+      if (!href || /^(?:https?:|data:|\/\/)/i.test(href)) return tag;
+      const isCss = /stylesheet/i.test(relMatch?.[1] || '') || /\.css(?:$|[?#])/i.test(href);
+      if (!isCss) return tag;
+      const asset = findWorkspaceAsset(href);
+      if (!asset) return tag;
+      inlinedCssPaths.add(asset.path);
+      return `<style data-inlined="${asset.path}">\n${asset.content}\n</style>`;
+    });
+
+    // Also attach any remaining workspace .css files not explicitly linked yet
+    const extraCss = files
+      .filter((f) => /\.css$/i.test(f.path) && !inlinedCssPaths.has(f.path))
+      .map((f) => `<style data-inlined="${f.path}">\n${f.content}\n</style>`)
+      .join('\n');
+    if (extraCss) {
+      doc = /<\/head>/i.test(doc)
+        ? doc.replace(/<\/head>/i, `${extraCss}\n</head>`)
+        : `${extraCss}\n${doc}`;
+    }
+
+    // Inline local <script src="..."> references so interactivity works inside srcDoc
+    doc = doc.replace(/<script\b([^>]*?)><\/script>/gi, (tag, attrs) => {
+      const srcMatch = attrs.match(/\bsrc\s*=\s*["']([^"']+)["']/i);
+      const src = srcMatch?.[1] || '';
+      if (!src || /^(?:https?:|data:|\/\/)/i.test(src)) return tag;
+      const asset = findWorkspaceAsset(src);
+      if (!asset) return tag;
+      return `<script data-inlined="${asset.path}">\n${asset.content}\n</script>`;
+    });
+
+    return doc;
+  }, [files]);
 
   const executeProgram = async (explicitCommand?: string) => {
     if (!isRunnableProgram && !explicitCommand) {
@@ -524,7 +587,7 @@ export function CodeWorkspace({
                       setActivePath(w.active_file);
                     }
                   }}
-                  title={w.active_file ? `${w.id} (${w.role}) · ${w.active_file}` : `${w.id} (${w.role})`}
+                  title={w.active_file ? `${getAgentDisplayName(w.id)} (${w.role}) · ${w.active_file}` : `${getAgentDisplayName(w.id)} (${w.role})`}
                   className={cn(
                     'flex max-w-[210px] flex-shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] transition-colors',
                     isActive
@@ -533,11 +596,12 @@ export function CodeWorkspace({
                     w.active_file && 'cursor-pointer',
                   )}
                 >
-                  <span
-                    className={cn('size-1.5 rounded-full flex-shrink-0', isActive && 'animate-pulse')}
-                    style={{ backgroundColor: w.color }}
+                  <AgentBotAvatar
+                    agent={w.id}
+                    size={16}
+                    state={isActive ? 'working' : 'default'}
                   />
-                  <span className="font-medium text-white/90">{w.id}</span>
+                  <span className="font-medium text-white/90">{getAgentDisplayName(w.id)}</span>
                   <span className="truncate text-white/45">{w.action}</span>
                 </button>
               );
@@ -632,7 +696,7 @@ export function CodeWorkspace({
                       if (liveWorkspace?.run_id) manualFileSelectRef.current = liveWorkspace.run_id;
                       setActivePath(file.path);
                     }}
-                    title={file.updated_by ? `${file.action === 'updated' ? 'Updated' : 'Created'} by ${file.updated_by}${file.updated_at ? ` · ${file.updated_at}` : ''}` : file.path}
+                    title={file.updated_by ? `${file.action === 'updated' ? 'Updated' : 'Created'} by ${getAgentDisplayName(file.updated_by)}${file.updated_at ? ` · ${file.updated_at}` : ''}` : file.path}
                     className={cn(
                       'flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-all cursor-pointer active:scale-[0.985]',
                       isActive
@@ -939,23 +1003,36 @@ export function CodeWorkspace({
         </section>
       </div>
 
-      {/* ── Bottom Task Bar ── */}
-      <div className="flex shrink-0 items-center gap-2.5 border-t border-white/[0.08] bg-white/[0.02] px-3.5 py-2.5 backdrop-blur-xl">
-        <input
-          value={objective}
-          onChange={(event) => onObjectiveChange(event.target.value)}
-          placeholder="Describe a change for the agents…"
-          className="h-8 min-w-0 flex-1 rounded-xl bg-white/[0.04] px-3 text-xs text-white placeholder:text-white/35 outline-none ring-1 ring-white/[0.08] transition-colors focus:bg-white/[0.06] focus:ring-white/20"
+      {/* ── Bottom Reply / Task Bar ── */}
+      {onReply ? (
+        <SwarmReplyBar
+          onSend={onReply}
+          busy={replyBusy}
+          disabled={isLiveRun}
+          placeholder={
+            isLiveRun
+              ? 'Agents are working… reply once the step finishes'
+              : 'Suggest UI, layout, or code changes (attach images or files)…'
+          }
         />
-        <button
-          type="button"
-          onClick={onRunMission}
-          className="inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-xl bg-[#30d158] px-3.5 text-xs font-semibold text-black transition-all hover:opacity-90 active:scale-[0.97] cursor-pointer"
-        >
-          <Play className="size-3" />
-          Run
-        </button>
-      </div>
+      ) : (
+        <div className="flex shrink-0 items-center gap-2.5 border-t border-white/[0.08] bg-white/[0.02] px-3.5 py-2.5 backdrop-blur-xl">
+          <input
+            value={objective}
+            onChange={(event) => onObjectiveChange(event.target.value)}
+            placeholder="Describe a task to build in Workspace…"
+            className="h-8 min-w-0 flex-1 rounded-xl bg-white/[0.04] px-3 text-xs text-white placeholder:text-white/35 outline-none ring-1 ring-white/[0.08] transition-colors focus:bg-white/[0.06] focus:ring-white/20"
+          />
+          <button
+            type="button"
+            onClick={onRunMission}
+            className="inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-xl bg-[#30d158] px-3.5 text-xs font-semibold text-black transition-all hover:opacity-90 active:scale-[0.97] cursor-pointer"
+          >
+            <Play className="size-3" />
+            Run
+          </button>
+        </div>
+      )}
     </div>
   );
 }

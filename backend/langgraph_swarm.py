@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import sqlite3
 import threading
 from datetime import datetime
@@ -283,6 +284,7 @@ class SwarmGraphState(TypedDict, total=False):
     out_a: Optional[str]
     out_b: Optional[str]
     out_c: Optional[str]
+    out_d: Optional[str]
     final_result: Optional[str]
     validation_passed: bool
     retry_count: int
@@ -305,7 +307,7 @@ def _needs_browser_fetch(objective: str) -> bool:
     return bool(
         re.search(
             r"(https?://|www\.|\b("
-            r"browser|playwright|scrape|crawl|duckduckgo|browse|open\s+site|visit\s+site|"
+            r"browser|playwright|scrape|crawl|bing|duckduckgo|browse|open\s+site|visit\s+site|"
             r"fetch\s+(?:live|from|data|info|information|web|online|latest|current|news|prices?|weather)|"
             r"look\s*up\s+(?:online|on\s+the\s+web)|search\s+(?:the\s+web|online|internet|google)|"
             r"live\s+(?:price|weather|news|stock|data)|latest\s+(?:news|version|release|stats|prices?)|"
@@ -325,6 +327,10 @@ def _is_coding_task(objective: str) -> bool:
     if not text:
         return False
     if _needs_browser_fetch(text):
+        return False
+    is_comp = bool(re.search(r"\b(compare|comparison|versus|vs\.?|difference(?:s)?\s+between|pros\s+and\s+cons)\b", text, re.IGNORECASE))
+    explicit_build = bool(re.search(r"\b(create|build|write|implement|develop|code|generate)\s+(?:a|an|the|me)?\b", text, re.IGNORECASE))
+    if is_comp and not explicit_build:
         return False
     return bool(
         re.search(
@@ -348,7 +354,7 @@ def _needs_tools(objective: str) -> bool:
 
     return bool(
         re.search(
-            r"\b(http|https|www\.|browser|playwright|navigate|click|scrape|crawl|screenshot|extract|search|file|read|write|git|github|figma|gmail|sql|sqlite|memory|terminal|run|check|inspect|pdf|excel|xlsx|spreadsheet|workbook|invoice)\b",
+            r"\b(http|https|www\.|browser|playwright|navigate|click|scrape|crawl|screenshot|extract|search|file|read|write|git|github|gmail|sql|sqlite|memory|terminal|run|check|inspect|pdf|excel|xlsx|spreadsheet|workbook|invoice)\b",
             objective or "",
             re.IGNORECASE,
         )
@@ -383,7 +389,7 @@ def build_swarm_graph(
 
     async def plan_node(state: SwarmGraphState) -> dict[str, Any]:
         agent_id = state["agent_id"]
-        max_agents = int(state.get("max_agents") or 3)
+        max_agents = int(state.get("max_agents") or 4)
         objective = state["objective"]
 
         on_status_fn(agent_id, "planning", "plan_node", None)
@@ -403,10 +409,11 @@ def build_swarm_graph(
             )
             if plan.get("tab_mode") != "code_workspace" and _is_coding_task(objective):
                 prog_kind = plan.get("program_kind") or "code"
-                roles = ["Architect", "Builder", "Tester & Reviewer"]
+                roles = ["Architect", "Builder", "MCP Manager", "Tester & Reviewer"]
                 subtasks = [
                     f"Design architecture, clean file structure, edge cases, and tests for: {objective}",
                     f"Write complete, clean, runnable code files with filepath comments for: {objective}",
+                    f"Manage MCP lookups (GitHub/SQLite/Memory) and handle complex distributed helper modules/tests in parallel for: {objective}",
                     f"Test and verify the program solely inside Code Workspace (`workspace_run`) and output final files for: {objective}",
                 ]
                 plan = {
@@ -423,7 +430,7 @@ def build_swarm_graph(
                             "tab_id": "code-workspace",
                             "tab_label": f"Workspace · {roles[i]}",
                         }
-                        for i in range(max(1, min(3, max_agents)))
+                        for i in range(max(1, min(4, max_agents)))
                     ],
                 }
                 log_fn(agent_id, "💻 Code Workspace mode active — Browser skipped; all agents operate solely inside Code Workspace")
@@ -493,7 +500,7 @@ def build_swarm_graph(
     def route_after_approval(state: SwarmGraphState) -> str:
         if state.get("approved") is False:
             return "cancelled_end"
-        if int(state.get("max_agents") or 3) <= 1:
+        if int(state.get("max_agents") or 4) <= 1:
             return "single_worker"
         if state.get("tab_mode") == "same_tab":
             return "shared_agent_a"
@@ -537,7 +544,7 @@ def build_swarm_graph(
         req_tools = 1 if _needs_tools(state["objective"]) else 0
 
         avoidance_block = f"\n\n{state['avoidance_guidance']}" if state.get("avoidance_guidance") else ""
-        log_fn(agent_id, "Running Agent-A → Agent-B → Agent-C collaboratively in the SAME shared browser tab...")
+        log_fn(agent_id, "Running Agent-A → Agent-B collaboratively in shared browser tab (with MCP & Verification downstream)...")
         out_a = await run_worker_fn(
             agent_id,
             worker="Agent-A",
@@ -545,7 +552,7 @@ def build_swarm_graph(
             role_instructions=(
                 "You share a SINGLE browser tab (`shared-tab`) with your peer agents. "
                 "Perform your assigned initial step first (e.g. `browser_navigate` to the target URL or "
-                "`https://duckduckgo.com/?q=<query>` for web searches, `browser_type`, or `browser_click`) "
+                "`https://www.bing.com/search?q=<query>` for web searches — use ONLY Bing search, never Google or DuckDuckGo — `browser_type`, or `browser_click`) "
                 "so the shared page is left in the right state for Agent-B."
             ),
             worker_objective=(
@@ -554,7 +561,7 @@ def build_swarm_graph(
                 f"Execute your step in the shared browser tab and report exact observed facts.{avoidance_block}"
             ),
             worker_index=0,
-            max_iterations=5,
+            max_iterations=8,
             max_correction_attempts=req_tools,
         )
         return {"out_a": out_a, "last_node": "shared_agent_a", "error": None}
@@ -589,7 +596,7 @@ def build_swarm_graph(
             role_instructions=(
                 "You share the SAME browser tab (`shared-tab`) that Agent-A already opened. "
                 "Do NOT assume a blank tab — interact directly with the active page (`browser_extract`, `browser_click`, `browser_scroll`) "
-                "and run any needed MCP tools (`set_memory`, `write_query`, `github_*`, `figma_*`, `read_file`)."
+                "and run any needed MCP tools (`set_memory`, `write_query`, `github_*`, `read_file`)."
             ),
             worker_objective=(
                 f"Primary Objective: {state['objective']}{url_hint}\n"
@@ -598,7 +605,7 @@ def build_swarm_graph(
                 f"Continue working in this same browser tab / MCP tools and report your exact findings.{avoidance_block}"
             ),
             worker_index=1,
-            max_iterations=5,
+            max_iterations=8,
             max_correction_attempts=0,
         )
         return {"out_b": out_b, "last_node": "shared_agent_b", "error": None}
@@ -607,26 +614,45 @@ def build_swarm_graph(
         agent_id = state["agent_id"]
         on_status_fn(agent_id, "running", "parallel_agents_ab", None)
 
+        max_agents = int(state.get("max_agents") or 4)
         plan = state.get("semantic_plan") or {}
         assignments = {a["worker"]: a for a in plan.get("assignments", [])}
         plan_a = assignments.get("Agent-A", {})
         plan_b = assignments.get("Agent-B", {})
+        plan_c = assignments.get("Agent-C", {})
         subtask_a = plan_a.get("subtask") or state["objective"]
         subtask_b = plan_b.get("subtask") or state["objective"]
+        subtask_c = plan_c.get("subtask") or (
+            f"Check configured MCP connections, retrieve relevant MCP data, and assist with distributed subtasks for: {state['objective']}"
+        )
         url_a = plan_a.get("target_url")
         url_b = plan_b.get("target_url")
+        url_c = plan_c.get("target_url")
         url_a_hint = f"\nAssigned URL: {url_a}" if url_a else ""
         url_b_hint = f"\nAssigned URL: {url_b}" if url_b else ""
+        url_c_hint = f"\nAssigned URL: {url_c}" if url_c else ""
         req_tools = 1 if _needs_tools(state["objective"]) else 0
 
         coding_mode = state.get("tab_mode") == "code_workspace" or _is_coding_task(state["objective"])
+        comp_mode = bool(
+            plan.get("comparative")
+            or re.search(r"\b(compare|comparison|versus|vs\.?|difference(?:s)?\s+between|pros\s+and\s+cons)\b", state["objective"] or "", re.IGNORECASE)
+        )
+        run_c_parallel = max_agents >= 3
         partial = load_partial_outputs(agent_id)
         existing_a = state.get("out_a") or partial.get("out_a")
         existing_b = state.get("out_b") or partial.get("out_b")
-        if existing_a and existing_b:
+        existing_c = state.get("out_c") or partial.get("out_c")
+        if existing_a and existing_b and (not run_c_parallel or existing_c):
             clear_partial_outputs(agent_id)
-            log_fn(agent_id, "[LANGGRAPH] Restored Agent-A and Agent-B outputs from checkpoint")
-            return {"out_a": existing_a, "out_b": existing_b, "last_node": "parallel_agents_ab", "error": None}
+            log_fn(agent_id, "[LANGGRAPH] Restored parallel worker outputs from checkpoint")
+            return {
+                "out_a": existing_a,
+                "out_b": existing_b,
+                **({"out_c": existing_c} if run_c_parallel else {}),
+                "last_node": "parallel_agents_ab",
+                "error": None,
+            }
 
         avoidance_block = f"\n\n{state['avoidance_guidance']}" if state.get("avoidance_guidance") else ""
 
@@ -644,11 +670,18 @@ def build_swarm_graph(
                     "Do NOT dump raw source code in your final response, do NOT use `browser_*` tools, and do NOT write to the host filesystem."
                     if coding_mode
                     else (
-                        "You own Browser Tab 1 (`Agent-A`). Work independently in your own isolated browser tab. "
-                        "If your subtask involves a URL, website, or web search/research (even without an explicit URL), "
-                        "use `browser_navigate` (e.g. target URL or `https://duckduckgo.com/?q=<query>`), `browser_click`, "
-                        "`browser_extract`, or `browser_screenshot` to inspect real web results. "
-                        "Otherwise use the relevant MCP/workspace tools."
+                        "You own Browser Tab 1 (`Agent-A`). Conduct an INDEPENDENT search specifically for your assigned side/angle only. "
+                        "Use `browser_navigate` (e.g. target URL or `https://www.bing.com/search?q=<specific query for your side>` — use ONLY Bing search, never Google or DuckDuckGo), `browser_click`, "
+                        "`browser_extract`, or `browser_screenshot` to gather primary evidence with citations. Do NOT duplicate Agent-B's side. "
+                        "If a site returns `[BLOCKED_BY_CAPTCHA]`, skip it immediately and pick another accessible result (e.g., official spec pages, Wikipedia, or Bing snippets)."
+                        if comp_mode
+                        else (
+                            "You own Browser Tab 1 (`Agent-A`). Work independently in your own isolated browser tab. "
+                            "If your subtask involves a URL, website, or web search/research (even without an explicit URL), "
+                            "use `browser_navigate` (e.g. target URL or `https://www.bing.com/search?q=<query>` — use ONLY Bing search, never Google or DuckDuckGo), `browser_click`, "
+                            "`browser_extract`, or `browser_screenshot` to inspect real web results. "
+                            "Otherwise use the relevant MCP/workspace tools."
+                        )
                     )
                 ),
                 worker_objective=(
@@ -663,7 +696,7 @@ def build_swarm_graph(
                     )
                 ),
                 worker_index=0,
-                max_iterations=3 if coding_mode else 5,
+                max_iterations=4 if coding_mode else 8,
                 max_correction_attempts=0 if coding_mode else req_tools,
             )
             save_partial_output(agent_id, "out_a", res_a)
@@ -679,15 +712,23 @@ def build_swarm_graph(
                 role_title="Builder" if coding_mode else "Analyst",
                 role_instructions=(
                     "You are the Lead Builder working STRICTLY inside the isolated PrismSpace Code Workspace. "
-                    "Create ALL project files directly inside the Workspace using `workspace_write_file` (one tool call per file, e.g. `index.html`, `styles.css`, `app.js`, `main.py`, `main.c`, `Main.java`). "
+                    "Create ALL project files directly inside the Workspace using `workspace_write_file` (one tool call per file, e.g. `index.html`, `styles.css`, `script.js`, `main.py`, `main.c`, `Main.java`). "
+                    "For websites/UI: craft a polished, responsive modern interface (cohesive palette via CSS variables, Google Fonts or clean system sans-serif, well-structured hero/nav/sections/cards/footer, generous whitespace, crisp contrast, subtle hover transitions, mobile layout — NEVER bare unstyled HTML). Wait: if files already exist from a prior turn, inspect them with `workspace_list_files`/`workspace_read_file` and refine them cleanly. "
                     "After writing files, call `workspace_run` to run checks/tests and fix any errors immediately. "
                     "Do NOT dump raw source code into your final reply — finish with a short list of files created and check status. "
                     "Do NOT use `browser_*` tools or host filesystem tools."
                     if coding_mode
                     else (
-                        "You own Browser Tab 2 (`Agent-B`). Work concurrently in your own isolated browser tab. "
-                        "Use `browser_navigate`, `browser_extract`, `browser_scroll`, and MCP tools "
-                        "(`set_memory`, `write_query`, `github_*`, `figma_*`, `read_file`) to complete your assigned subtask."
+                        "You own Browser Tab 2 (`Agent-B`). Search your assigned side/angle SEPARATELY from Agent-A using your own independent queries "
+                        "(`https://www.bing.com/search?q=<distinct query for your side/angle>` — use ONLY Bing search, `browser_extract`, `browser_scroll`) and MCP tools. "
+                        "Do NOT continue or repeat Agent-A's search path. "
+                        "If a site returns `[BLOCKED_BY_CAPTCHA]`, skip it immediately and pick another accessible result (e.g., official spec pages, Wikipedia, or Bing snippets)."
+                        if comp_mode
+                        else (
+                            "You own Browser Tab 2 (`Agent-B`). Work concurrently in your own isolated browser tab. "
+                            "Use `browser_navigate`, `browser_extract`, `browser_scroll`, and MCP tools "
+                            "(`set_memory`, `write_query`, `github_*`, `read_file`) to complete your assigned subtask."
+                        )
                     )
                 ),
                 worker_objective=(
@@ -702,11 +743,61 @@ def build_swarm_graph(
                     )
                 ),
                 worker_index=1,
-                max_iterations=8 if coding_mode else 5,
+                max_iterations=8,
                 max_correction_attempts=1 if coding_mode else req_tools,
             )
             save_partial_output(agent_id, "out_b", res_b)
             return res_b
+
+        async def _run_c() -> str:
+            if existing_c:
+                log_fn(agent_id, "[LANGGRAPH] Restored Agent-C (MCP Manager) output from checkpoint")
+                return existing_c
+            res_c = await run_worker_fn(
+                agent_id,
+                worker="Agent-C",
+                role_title="MCP Manager",
+                role_instructions=(
+                    "You are Agent-C (MCP Manager & Distributed Specialist). "
+                    "Your primary responsibility is managing MCP connections and retrieving relevant information from active MCP tools "
+                    "(`gmail_*`, `gdrive_*`, `gdocs_*`, `gsheets_*`, `gcal_*`, `github_*`, `list_tables`/`read_query`/`write_query`, `list_memory`/`get_memory`, `web_search`). "
+                    "Only call MCP tools whose credentials/connections are relevant and ready; if none apply to a pure local/web task, report that clearly and "
+                    + (
+                        "handle complex distributed helper modules or edge-case tests inside the isolated Code Workspace via `workspace_write_file` / `workspace_run` without overwriting Agent-B's main entry files."
+                        if coding_mode
+                        else "when the task is complex for Agent-A and Agent-B, execute your distributed overflow search/research subtask in Browser Tab 3 (ONLY Bing search `https://www.bing.com/search?q=<query>`, `browser_extract`)."
+                    )
+                ),
+                worker_objective=(
+                    f"Primary Objective: {state['objective']}{url_c_hint}\n"
+                    f"Your Assigned Subtask (Agent-C · MCP Manager): {subtask_c}\n\n"
+                    "1. Retrieve any relevant live information from active MCP connections first.\n"
+                    "2. If this task is complex, execute your distributed subtask in parallel so Agent-D has complete evidence to verify."
+                    f"{avoidance_block}"
+                ),
+                worker_index=2,
+                max_iterations=8,
+                max_correction_attempts=0,
+            )
+            save_partial_output(agent_id, "out_c", res_c)
+            return res_c
+
+        if run_c_parallel:
+            log_fn(
+                agent_id,
+                "Launching Agent-A (Architect), Agent-B (Builder), and Agent-C (MCP Manager · Distributed) concurrently..."
+                if coding_mode
+                else "Launching Agent-A (Tab 1), Agent-B (Tab 2), and Agent-C (MCP Manager · Tab 3) concurrently via LangGraph...",
+            )
+            res_a, res_b, res_c = await asyncio.gather(_run_a(), _run_b(), _run_c(), return_exceptions=True)
+            if isinstance(res_a, BaseException):
+                raise res_a
+            if isinstance(res_b, BaseException):
+                raise res_b
+            if isinstance(res_c, BaseException):
+                raise res_c
+            clear_partial_outputs(agent_id)
+            return {"out_a": res_a, "out_b": res_b, "out_c": res_c, "last_node": "parallel_agents_ab", "error": None}
 
         log_fn(
             agent_id,
@@ -724,40 +815,86 @@ def build_swarm_graph(
         clear_partial_outputs(agent_id)
         return {"out_a": res_a, "out_b": res_b, "last_node": "parallel_agents_ab", "error": None}
 
+    async def agent_c_mcp(state: SwarmGraphState) -> dict[str, Any]:
+        """MCP Manager node used in same_tab mode when >= 3 agents are active."""
+        agent_id = state["agent_id"]
+        if state.get("out_c"):
+            log_fn(agent_id, "[LANGGRAPH] Restored Agent-C (MCP Manager) output from checkpoint")
+            return {"last_node": "agent_c_mcp"}
+
+        on_status_fn(agent_id, "running", "agent_c_mcp", None)
+        plan = state.get("semantic_plan") or {}
+        assignments = {a["worker"]: a for a in plan.get("assignments", [])}
+        subtask_c = (assignments.get("Agent-C") or {}).get("subtask") or (
+            f"Manage MCP connections, retrieve relevant MCP data, and assist with complex overflow work for: {state['objective']}"
+        )
+        avoidance_block = f"\n\n{state['avoidance_guidance']}" if state.get("avoidance_guidance") else ""
+        res_c = await run_worker_fn(
+            agent_id,
+            worker="Agent-C",
+            role_title="MCP Manager",
+            role_instructions=(
+                "You are Agent-C (MCP Manager). Manage active MCP connections and retrieve real info from configured MCP tools "
+                "(`gmail_*`, `gdrive_*`, `gdocs_*`, `gsheets_*`, `gcal_*`, `github_*`, `read_query`/`list_tables`, `get_memory`/`list_memory`). "
+                "If the objective also has remaining complex sub-questions unresolved by Agent-A and Agent-B, resolve them now."
+            ),
+            worker_objective=(
+                f"Primary Objective: {state['objective']}\n"
+                f"Your Assigned Subtask (Agent-C · MCP Manager): {subtask_c}\n\n"
+                f"## Agent-A Summary\n{(state.get('out_a') or '')[:1500]}\n\n"
+                f"## Agent-B Summary\n{(state.get('out_b') or '')[:1500]}\n\n"
+                f"Retrieve any relevant MCP context and handle overflow analysis.{avoidance_block}"
+            ),
+            worker_index=2,
+            max_iterations=7,
+            max_correction_attempts=0,
+        )
+        return {"out_c": res_c, "last_node": "agent_c_mcp", "error": None}
+
     def route_after_ab(state: SwarmGraphState) -> str:
-        if int(state.get("max_agents") or 3) >= 3:
-            return "agent_c_verify"
+        n = int(state.get("max_agents") or 4)
+        if state.get("tab_mode") == "same_tab" and n >= 3:
+            return "agent_c_mcp"
+        if n >= 4:
+            return "agent_d_verify"
+        return "combine_ab"
+
+    def route_after_mcp(state: SwarmGraphState) -> str:
+        if int(state.get("max_agents") or 4) >= 4:
+            return "agent_d_verify"
         return "combine_ab"
 
     async def combine_ab(state: SwarmGraphState) -> dict[str, Any]:
         coding_mode = state.get("tab_mode") == "code_workspace" or _is_coding_task(state["objective"])
+        out_c_block = f"\n\n### Agent-C (MCP Manager)\n{state.get('out_c')}" if state.get("out_c") else ""
         if coding_mode:
             combined = (
                 f"### Agent-A (Architect)\n{state.get('out_a') or ''}\n\n"
-                f"### Agent-B (Builder)\n{state.get('out_b') or ''}"
+                f"### Agent-B (Builder)\n{state.get('out_b') or ''}{out_c_block}"
             )
             return {"final_result": combined, "last_node": "combine_ab"}
         tab_label = "Shared Tab" if state.get("tab_mode") == "same_tab" else "Tab 1 / Tab 2"
         combined = (
             f"### Agent-A ({tab_label} · Navigator)\n{state.get('out_a') or ''}\n\n"
-            f"### Agent-B ({tab_label} · Analyst)\n{state.get('out_b') or ''}"
+            f"### Agent-B ({tab_label} · Analyst)\n{state.get('out_b') or ''}{out_c_block}"
         )
         return {"final_result": combined, "last_node": "combine_ab"}
 
-    async def agent_c_verify(state: SwarmGraphState) -> dict[str, Any]:
+    async def agent_d_verify(state: SwarmGraphState) -> dict[str, Any]:
         agent_id = state["agent_id"]
-        on_status_fn(agent_id, "running", "agent_c_verify", None)
+        on_status_fn(agent_id, "running", "agent_d_verify", None)
 
-        if state.get("out_c") and state.get("validation_passed") and not state.get("error"):
-            log_fn(agent_id, "[LANGGRAPH] Restored Agent-C output from checkpoint")
-            return {"final_result": state["out_c"], "last_node": "agent_c_verify"}
+        if state.get("out_d") and state.get("validation_passed") and not state.get("error"):
+            log_fn(agent_id, "[LANGGRAPH] Restored Agent-D output from checkpoint")
+            return {"final_result": state["out_d"], "last_node": "agent_d_verify"}
 
         plan = state.get("semantic_plan") or {}
         assignments = {a["worker"]: a for a in plan.get("assignments", [])}
-        plan_c = assignments.get("Agent-C", {})
-        subtask_c = plan_c.get("subtask") or "Verify findings and synthesize final answer."
+        plan_d = assignments.get("Agent-D") or assignments.get("Agent-C") or {}
+        subtask_d = plan_d.get("subtask") or "Verify findings across Agent-A, Agent-B, and Agent-C and synthesize final answer."
         out_a = state.get("out_a") or ""
         out_b = state.get("out_b") or ""
+        out_c = state.get("out_c") or ""
         coding_mode = state.get("tab_mode") == "code_workspace" or _is_coding_task(state["objective"])
 
         retry_note = ""
@@ -770,13 +907,13 @@ def build_swarm_graph(
             retry_note = f"\n\n{state['avoidance_guidance']}"
 
         if coding_mode:
-            out_c = await run_worker_fn(
+            out_d = await run_worker_fn(
                 agent_id,
-                worker="Agent-C",
+                worker="Agent-D",
                 role_title="Tester",
                 role_instructions=(
-                    "You are the Tester & Debugger working STRICTLY inside the isolated PrismSpace Code Workspace. "
-                    "Step 1: Call `workspace_list_files` to inspect every file created. "
+                    "You are Agent-D (Tester & Debugger) working STRICTLY inside the isolated PrismSpace Code Workspace. "
+                    "Step 1: Call `workspace_list_files` to inspect every file created by Agent-A, Agent-B, and Agent-C. "
                     "Step 2: Call `workspace_run` (e.g. `{\"command\": \"check index.html\"}` or `{\"entry_file\": \"main.py\"}`) to run real checks, compile, or execute tests. "
                     "Step 3: If any error, missing reference, or syntax bug appears, read the file with `workspace_read_file`, fix it with `workspace_write_file`, and re-run `workspace_run` until it passes. "
                     "Final message: concise summary of files verified, checks run, and bugs fixed — do NOT dump full source code. "
@@ -784,19 +921,20 @@ def build_swarm_graph(
                 ),
                 worker_objective=(
                     f"Primary Objective: {state['objective']}\n"
-                    f"Your Assigned Subtask (Agent-C · Tester): {subtask_c}\n\n"
-                    f"## Agent-A Notes\n{out_a[:1200]}\n\n"
-                    f"## Agent-B Summary\n{out_b[:1200]}\n\n"
+                    f"Your Assigned Subtask (Agent-D · Tester): {subtask_d}\n\n"
+                    f"## Agent-A (Architect) Notes\n{out_a[:1000]}\n\n"
+                    f"## Agent-B (Builder) Summary\n{out_b[:1000]}\n\n"
+                    f"## Agent-C (MCP Manager) Notes\n{out_c[:1000]}\n\n"
                     f"Inspect the workspace files, run checks/commands via `workspace_run`, debug and fix any errors directly in the workspace via `workspace_write_file`, then return a concise summary.{retry_note}"
                 ),
-                worker_index=2,
-                max_iterations=8,
+                worker_index=3,
+                max_iterations=10,
                 max_correction_attempts=1,
             )
             return {
-                "out_c": out_c,
-                "final_result": out_c,
-                "last_node": "agent_c_verify",
+                "out_d": out_d,
+                "final_result": out_d,
+                "last_node": "agent_d_verify",
                 "error": None,
             }
 
@@ -809,9 +947,9 @@ def build_swarm_graph(
                 else ""
             )
             role_inst = (
-                "You share the SAME browser tab (`shared-tab`). "
-                "Optionally call `browser_screenshot` or `browser_extract` on the active shared page to verify details, "
-                "then synthesize the complete final answer combining Agent-A and Agent-B's real results."
+                "You are Agent-D (Verifier). Agent-A & Agent-B used the shared browser tab, and Agent-C checked MCP sources. "
+                "Optionally call `browser_screenshot` or `browser_extract` to verify details, "
+                "then synthesize the complete final answer combining Agent-A, Agent-B, and Agent-C's real results."
             )
         else:
             active_urls = [
@@ -820,32 +958,43 @@ def build_swarm_graph(
                 if w_data.get("url") and w_data.get("url") != "about:blank"
             ]
             url_hint = ("\nActive Tab URLs:\n- " + "\n- ".join(active_urls)) if active_urls else ""
+            is_comp_verify = bool(
+                plan.get("comparative")
+                or re.search(r"\b(compare|comparison|versus|vs\.?|difference(?:s)?\s+between|pros\s+and\s+cons)\b", state["objective"] or "", re.IGNORECASE)
+            )
             role_inst = (
-                "You own Browser Tab 3 (`Agent-C`). Your job is verification and final synthesis. "
-                "If webpages were inspected, you may optionally call `browser_navigate` + `browser_screenshot` or `get_memory` "
-                "in Tab 3 to verify key details, then produce a clear, accurate final answer combining Agent-A and Agent-B's real results."
+                "You own Browser Tab 4 (`Agent-D`) as an independent Verifier. "
+                "Agent-A (Tab 1) and Agent-B (Tab 2) searched two separate sides/angles independently, and Agent-C managed MCP lookups & distributed work. "
+                "Cross-verify all three agents' claims, spot any contradictions or missing points, optionally run a targeted `browser_navigate` / `browser_extract` check in Tab 4 to confirm disputed facts, "
+                "and produce a clear, verified side-by-side comparison table and takeaway."
+                if is_comp_verify
+                else (
+                    "You own Browser Tab 4 (`Agent-D`). Your job is verification and final synthesis across Agent-A, Agent-B, and Agent-C (MCP Manager). "
+                    "If webpages or MCP data were inspected, you may optionally verify key details in Tab 4, then produce a clear, accurate final answer."
+                )
             )
 
-        out_c = await run_worker_fn(
+        out_d = await run_worker_fn(
             agent_id,
-            worker="Agent-C",
+            worker="Agent-D",
             role_title="Verifier",
             role_instructions=role_inst,
             worker_objective=(
                 f"Primary Objective: {state['objective']}{url_hint}\n"
-                f"Your Assigned Subtask (Agent-C): {subtask_c}\n\n"
-                f"## Agent-A (Navigator) Output\n{out_a[:3000]}\n\n"
-                f"## Agent-B (Analyst) Output\n{out_b[:3000]}\n\n"
-                f"Verify any critical details if needed and synthesize the complete final answer.{retry_note}"
+                f"Your Assigned Subtask (Agent-D · Verifier): {subtask_d}\n\n"
+                f"## Agent-A (Navigator) Output\n{out_a[:2400]}\n\n"
+                f"## Agent-B (Analyst) Output\n{out_b[:2400]}\n\n"
+                f"## Agent-C (MCP Manager) Output\n{out_c[:2400]}\n\n"
+                f"Verify all critical details and synthesize the complete final answer.{retry_note}"
             ),
-            worker_index=2,
-            max_iterations=4,
+            worker_index=3,
+            max_iterations=8,
             max_correction_attempts=0,
         )
         return {
-            "out_c": out_c,
-            "final_result": out_c,
-            "last_node": "agent_c_verify",
+            "out_d": out_d,
+            "final_result": out_d,
+            "last_node": "agent_d_verify",
             "error": None,
         }
 
@@ -870,7 +1019,7 @@ def build_swarm_graph(
                     final_res or "",
                     task_mode=state.get("tab_mode") or "general",
                     run_id=agent_id,
-                    worker="Agent-C" if int(state.get("max_agents") or 3) >= 3 else "Agent-A",
+                    worker="Agent-D" if int(state.get("max_agents") or 4) >= 4 else "Agent-A",
                     node="validate_node",
                 )
                 reward_score = rw.get("score")
@@ -896,7 +1045,7 @@ def build_swarm_graph(
                 "reward_feedback": reward_feedback,
                 "reward_issues": reward_issues,
                 "rejected_output": final_res or "",
-                "out_c": None,
+                "out_d": None,
                 "single_result": None,
                 "last_node": "validate_node",
             }
@@ -919,10 +1068,11 @@ def build_swarm_graph(
 
     def route_after_validate(state: SwarmGraphState) -> str:
         if not state.get("validation_passed", True):
-            if int(state.get("max_agents") or 3) <= 1:
+            n = int(state.get("max_agents") or 4)
+            if n <= 1:
                 return "single_worker"
-            if int(state.get("max_agents") or 3) >= 3:
-                return "agent_c_verify"
+            if n >= 4:
+                return "agent_d_verify"
         return "end"
 
     builder = StateGraph(SwarmGraphState)
@@ -932,9 +1082,10 @@ def build_swarm_graph(
     builder.add_node("single_worker", single_worker)
     builder.add_node("shared_agent_a", shared_agent_a)
     builder.add_node("shared_agent_b", shared_agent_b)
+    builder.add_node("agent_c_mcp", agent_c_mcp)
     builder.add_node("parallel_agents_ab", parallel_agents_ab)
     builder.add_node("combine_ab", combine_ab)
-    builder.add_node("agent_c_verify", agent_c_verify)
+    builder.add_node("agent_d_verify", agent_d_verify)
     builder.add_node("validate_node", validate_node)
 
     builder.add_edge(START, "plan_node")
@@ -955,21 +1106,37 @@ def build_swarm_graph(
     builder.add_conditional_edges(
         "shared_agent_b",
         route_after_ab,
-        {"agent_c_verify": "agent_c_verify", "combine_ab": "combine_ab"},
+        {
+            "agent_c_mcp": "agent_c_mcp",
+            "agent_d_verify": "agent_d_verify",
+            "combine_ab": "combine_ab",
+        },
+    )
+    builder.add_conditional_edges(
+        "agent_c_mcp",
+        route_after_mcp,
+        {
+            "agent_d_verify": "agent_d_verify",
+            "combine_ab": "combine_ab",
+        },
     )
     builder.add_conditional_edges(
         "parallel_agents_ab",
         route_after_ab,
-        {"agent_c_verify": "agent_c_verify", "combine_ab": "combine_ab"},
+        {
+            "agent_c_mcp": "agent_c_mcp",
+            "agent_d_verify": "agent_d_verify",
+            "combine_ab": "combine_ab",
+        },
     )
     builder.add_edge("combine_ab", "validate_node")
-    builder.add_edge("agent_c_verify", "validate_node")
+    builder.add_edge("agent_d_verify", "validate_node")
     builder.add_conditional_edges(
         "validate_node",
         route_after_validate,
         {
             "single_worker": "single_worker",
-            "agent_c_verify": "agent_c_verify",
+            "agent_d_verify": "agent_d_verify",
             "end": END,
         },
     )
@@ -1003,7 +1170,7 @@ def _restore_browser_from_state(
     if plan:
         init_browser_fn(
             agent_id,
-            max_agents=int(values.get("max_agents") or 3),
+            max_agents=int(values.get("max_agents") or 4),
             tab_mode=values.get("tab_mode") or plan.get("tab_mode", "separate_tabs"),
             tab_reason=values.get("tab_reason") or plan.get("reason", ""),
             semantic_plan=plan,
@@ -1169,6 +1336,7 @@ async def list_checkpoints(agent_id: str) -> list[dict[str, Any]]:
                     "has_out_a": bool(vals.get("out_a")),
                     "has_out_b": bool(vals.get("out_b")),
                     "has_out_c": bool(vals.get("out_c")),
+                    "has_out_d": bool(vals.get("out_d")),
                     "has_final": bool(vals.get("final_result")),
                     "created_at": snap.created_at,
                 }

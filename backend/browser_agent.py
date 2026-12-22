@@ -20,6 +20,7 @@ import time
 import uuid
 from datetime import datetime
 from typing import Any, Callable, Optional
+from urllib.parse import parse_qs, urlencode, urlparse
 
 VIEWPORT_WIDTH = 1280
 VIEWPORT_HEIGHT = 720
@@ -38,6 +39,12 @@ WORKER_PROFILES: dict[str, dict[str, Any]] = {
         "default_y": 360.0,
     },
     "Agent-C": {
+        "role": "MCP Manager",
+        "color": "#ff9f0a",
+        "default_x": 860.0,
+        "default_y": 260.0,
+    },
+    "Agent-D": {
         "role": "Verifier",
         "color": "#a78bfa",
         "default_x": 980.0,
@@ -76,7 +83,111 @@ def _normalize_url(raw_url: str) -> str:
         raise ValueError("URL is required for browser_navigate.")
     if not url.startswith(("http://", "https://", "about:", "data:")):
         url = f"https://{url}"
+
+    # Force all web search engine navigations to Bing for fast, reliable results
+    try:
+        parsed = urlparse(url)
+        host = (parsed.hostname or "").lower()
+        is_search_host = (
+            host == "duckduckgo.com"
+            or host.endswith(".duckduckgo.com")
+            or host in ("www.google.com", "google.com", "search.brave.com", "search.yahoo.com")
+            or (host.startswith("www.google.") and parsed.path.startswith("/search"))
+        )
+        if is_search_host:
+            qs = parse_qs(parsed.query)
+            q_vals = qs.get("q") or qs.get("p") or qs.get("query") or []
+            query_text = (q_vals[0] if q_vals else "").strip()
+            if query_text:
+                return f"https://www.bing.com/search?{urlencode({'q': query_text})}"
+            return "https://www.bing.com"
+    except Exception:
+        pass
+
     return url
+
+
+def _detect_bot_challenge(page: Any, url: str, title: str, text: str) -> Optional[str]:
+    """Detect CAPTCHA / anti-bot verification gates (detection only — never bypasses)."""
+    low_url = (url or "").lower()
+    low_title = (title or "").lower()
+    low_text = (text or "").lower()
+
+    if any(
+        marker in low_url
+        for marker in (
+            "/sorry/",
+            "challenges.cloudflare.com",
+            "captcha",
+            "bot-check",
+            "security-check",
+        )
+    ):
+        return f"challenge URL ({url})"
+
+    title_markers = (
+        "just a moment",
+        "attention required",
+        "verify you are human",
+        "are you a robot",
+        "human verification",
+        "access denied",
+        "security check",
+        "one more step",
+        "pardon our interruption",
+        "robot check",
+    )
+    for m in title_markers:
+        if m in low_title:
+            return f"page title matched '{m}'"
+
+    # Phrase checks only on short/gate-like pages to avoid false positives on articles
+    if len(low_text) < 2500:
+        body_markers = (
+            "verify you are human",
+            "are you a robot",
+            "checking your browser before accessing",
+            "enable javascript and cookies to continue",
+            "unusual traffic from your computer",
+            "complete the security check",
+            "please verify that you are not a robot",
+            "press & hold",
+            "human verification",
+            "pardon our interruption",
+        )
+        for m in body_markers:
+            if m in low_text:
+                return f"page text matched '{m}'"
+
+    try:
+        dom_hit = page.evaluate(
+            """() => {
+                const selectors = [
+                    'iframe[src*="recaptcha"]',
+                    'iframe[src*="hcaptcha"]',
+                    'iframe[src*="challenges.cloudflare.com"]',
+                    'iframe[src*="turnstile"]',
+                    '#cf-challenge-running',
+                    '#challenge-form',
+                    '.cf-turnstile',
+                    '#px-captcha',
+                    '.g-recaptcha',
+                    '.h-captcha',
+                ];
+                for (const sel of selectors) {
+                    if (document.querySelector(sel)) return sel;
+                }
+                return '';
+            }"""
+        )
+        if dom_hit:
+            # Only treat widget presence as a gate if the main page body is very sparse
+            if len(low_text) < 1200 or "cloudflare" in dom_hit or "challenge" in dom_hit or "px-captcha" in dom_hit:
+                return f"challenge element '{dom_hit}'"
+    except Exception:
+        pass
+
+    return None
 
 
 def _worker_profile(worker: str) -> dict[str, Any]:
@@ -93,14 +204,14 @@ def _worker_profile(worker: str) -> dict[str, Any]:
 
 def init_browser_session(
     run_id: str,
-    max_agents: int = 3,
+    max_agents: int = 4,
     *,
     tab_mode: Optional[str] = None,
     tab_reason: Optional[str] = None,
     semantic_plan: Optional[dict[str, Any]] = None,
 ) -> dict[str, Any]:
     """Ensure a live browser telemetry state exists for `run_id`."""
-    count = max(1, min(3, int(max_agents or 3)))
+    count = max(1, min(4, int(max_agents or 4)))
     worker_names = [f"Agent-{chr(65 + i)}" for i in range(count)]
 
     with _STATE_LOCK:
@@ -416,6 +527,8 @@ class _PlaywrightWorkerThread:
         browser = self._ensure_browser()
         context = browser.new_context(
             viewport={"width": VIEWPORT_WIDTH, "height": VIEWPORT_HEIGHT},
+            locale="en-US",
+            extra_http_headers={"Accept-Language": "en-US,en;q=0.9"},
             user_agent=(
                 "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
                 "AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -589,8 +702,19 @@ def execute_browser_tool(
                 increment_click=True,
                 browser_used=True,
             )
-            page.goto(url, wait_until=wait_until, timeout=25000)
-            time.sleep(0.25)
+            try:
+                page.goto(url, wait_until=wait_until, timeout=18000)
+            except Exception as nav_exc:
+                # Slow third-party trackers often stall load even after useful DOM is ready
+                if "timeout" not in str(nav_exc).lower():
+                    raise
+            if "bing.com/search" in (page.url or "").lower():
+                try:
+                    page.wait_for_selector("#b_results li.b_algo, #b_results", timeout=2500)
+                except Exception:
+                    pass
+            else:
+                time.sleep(0.2)
             title = page.title() or page.url
             shot = _capture_screenshot_data_url(page)
             update_worker_cursor(
@@ -611,6 +735,16 @@ def execute_browser_tool(
             snippet = page.evaluate(
                 "() => (document.body?.innerText || '').replace(/\\s+/g, ' ').trim().slice(0, 1200)"
             )
+            challenge_reason = _detect_bot_challenge(page, page.url, title, snippet)
+            if challenge_reason:
+                _emit(
+                    f"[BROWSER] {target_worker} blocked by CAPTCHA/verification gate on {page.url} ({challenge_reason}) — switching to fallback source"
+                )
+                return (
+                    f"[BLOCKED_BY_CAPTCHA] {page.url} is gated by a CAPTCHA or anti-bot verification challenge ({challenge_reason}).\n"
+                    f"Do NOT attempt to solve, click through, wait out, or bypass it.\n"
+                    f"Immediately navigate to a different accessible search result or open source (e.g., official manufacturer spec pages, Wikipedia, GSMArena, or another Bing search query)."
+                )
             return (
                 f"Navigated {target_worker} to {page.url}\n"
                 f"Title: {title}\n"
@@ -731,6 +865,28 @@ def execute_browser_tool(
 
             data = page.evaluate(
                 """({ selector, includeLinks }) => {
+                    const isBingSearch = location.hostname.includes('bing.com') && location.pathname.startsWith('/search');
+                    if (isBingSearch && !selector) {
+                        const items = Array.from(document.querySelectorAll('#b_results li.b_algo')).slice(0, 12);
+                        const results = items.map(li => {
+                            const a = li.querySelector('h2 a[href]');
+                            const desc = li.querySelector('.b_caption p, p');
+                            return {
+                                text: (a?.innerText || '').trim().slice(0, 120),
+                                href: a?.href || '',
+                                snippet: (desc?.innerText || '').replace(/\\s+/g, ' ').trim().slice(0, 260),
+                            };
+                        }).filter(r => r.href);
+                        const headings = results.map(r => `RESULT: ${r.text}`);
+                        const text = results.map((r, i) => `${i + 1}. ${r.text}\\n   URL: ${r.href}\\n   Snippet: ${r.snippet}`).join('\\n\\n').slice(0, 4000);
+                        return {
+                            url: location.href,
+                            title: document.title,
+                            headings,
+                            text: text || (document.body?.innerText || '').replace(/\\s+/g, ' ').trim().slice(0, 4000),
+                            links: includeLinks ? results.map(r => ({ text: r.text, href: r.href })) : [],
+                        };
+                    }
                     const root = selector ? document.querySelector(selector) : document.body;
                     const text = (root?.innerText || '').replace(/\\s+/g, ' ').trim().slice(0, 4000);
                     const headings = Array.from(document.querySelectorAll('h1,h2,h3'))
@@ -743,7 +899,7 @@ def execute_browser_tool(
                       : [];
                     return { url: location.href, title: document.title, headings, text, links };
                 }""",
-                {"selector": selector, "includeLinks": include_links},
+                {"selector": selector, "includeLinks": includeLinks},
             )
             shot = _capture_screenshot_data_url(page)
             update_worker_cursor(
@@ -760,6 +916,22 @@ def execute_browser_tool(
                 browser_used=True,
             )
             _emit(f"[BROWSER] {target_worker} extracted DOM content from {page.url}")
+
+            challenge_reason = _detect_bot_challenge(
+                page,
+                str(data.get("url") or page.url),
+                str(data.get("title") or ""),
+                str(data.get("text") or ""),
+            )
+            if challenge_reason:
+                _emit(
+                    f"[BROWSER] {target_worker} detected CAPTCHA/verification gate on {page.url} ({challenge_reason}) — skipping"
+                )
+                return (
+                    f"[BLOCKED_BY_CAPTCHA] {data.get('url') or page.url} is gated by a CAPTCHA or anti-bot verification challenge ({challenge_reason}).\n"
+                    f"Do NOT attempt to solve, click through, wait out, or bypass it.\n"
+                    f"Immediately move to another accessible search result or open source (e.g., official spec pages, Wikipedia, GSMArena, or Bing search snippets)."
+                )
 
             headings_str = "\n".join(f"  - {h}" for h in data.get("headings", []))
             links_str = "\n".join(

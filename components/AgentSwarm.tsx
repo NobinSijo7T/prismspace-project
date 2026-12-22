@@ -35,6 +35,7 @@ import {
   Eye,
   EyeOff,
   FileText,
+  FolderOpen,
   GitBranch,
   Globe,
   History,
@@ -333,6 +334,7 @@ import {
   getAgentWorkspaceState,
   saveAgentWorkspaceFile,
   listMcpServers,
+  pickMcpDirectory,
   saveMcpToken,
   removeMcpToken,
   cancelAgentOperation,
@@ -344,6 +346,7 @@ import {
   getGithubUserId,
   getOrpoStatus,
   listOrpoMistakes,
+  replyToAgent,
   submitOrpoFeedback,
   STATUS_COLORS,
   STATUS_LABELS,
@@ -354,13 +357,16 @@ import {
   type McpTokenStatus,
   type OrpoMistake,
   type OrpoStatus,
+  type SwarmAttachment,
   type SwarmCheckpoint,
   type SwarmIntelligence,
 } from '@/lib/agent-swarm-client';
 import { Toaster } from 'react-hot-toast';
 import toast from 'react-hot-toast';
 import { AgentCard } from './AgentCard';
+import { AgentBotAvatar, getAgentPersona } from './AgentBotAvatar';
 import { CodeWorkspace, extractWorkspaceFilesFromMarkdown, type WorkspaceFile } from './CodeWorkspace';
+import { SwarmReplyBar } from './SwarmReplyBar';
 import GridLoader from '@/components/ui/smoothui/grid-loader';
 import { SwarmDagGraph } from './SwarmDagGraph';
 import { SwarmBrowserWindow } from './SwarmBrowserWindow';
@@ -539,9 +545,11 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
   const [mcpServers, setMcpServers] = useState<McpServerStatus[]>([]);
   const [mcpTokens, setMcpTokens] = useState<McpTokenStatus[]>([]);
   const [mcpEnvFile, setMcpEnvFile] = useState<string | null>(null);
-  const [selectedMcpServer, setSelectedMcpServer] = useState('figma');
-  const [mcpEnvKey, setMcpEnvKey] = useState('FIGMA_API_TOKEN');
+  const [selectedMcpServer, setSelectedMcpServer] = useState('github');
+  const [mcpEnvKey, setMcpEnvKey] = useState('GITHUB_PERSONAL_ACCESS_TOKEN');
   const [mcpToken, setMcpToken] = useState('');
+  const [allowedDirs, setAllowedDirs] = useState<string[]>([]);
+  const [pickingFolder, setPickingFolder] = useState(false);
   const [savingMcpToken, setSavingMcpToken] = useState(false);
   const [mcpMessage, setMcpMessage] = useState<string | null>(null);
   const [showRemoveConfirm, setShowRemoveConfirm] = useState(false);
@@ -561,9 +569,10 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
   const [objective, setObjective] = useState('');
   const [provider, setProvider] = useState<ModelProvider>('nvidia');
   const [model, setModel] = useState<string>('nvidia/nemotron-3.5-lightning-30b-a3b');
-  const [maxAgents, setMaxAgents] = useState(3);
+  const [maxAgents, setMaxAgents] = useState(4);
   const [workerMode, setWorkerMode] = useState<'auto' | 'manual'>('manual');
   const [workerModels, setWorkerModels] = useState<string[]>([
+    'nvidia/nemotron-3.5-lightning-30b-a3b',
     'nvidia/nemotron-3.5-lightning-30b-a3b',
     'nvidia/nemotron-3.5-lightning-30b-a3b',
     'nvidia/nemotron-3.5-lightning-30b-a3b',
@@ -576,7 +585,7 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
 
   // BYOK & Chat History Launch page state
   const [showByokModal, setShowByokModal] = useState(false);
-  const manualNodeOverridesRef = useRef<boolean[]>([false, false, false]);
+  const manualNodeOverridesRef = useRef<boolean[]>([false, false, false, false]);
   const [storedKeys, setStoredKeys] = useState<Record<string, string>>({});
   const [chatSearchQuery, setChatSearchQuery] = useState('');
   const [launchRightTab, setLaunchRightTab] = useState<'history' | 'byok' | 'config'>('history');
@@ -694,10 +703,10 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
     const configuredSet = new Set(
       BYOK_PROVIDERS.filter((p) => Boolean(storedKeys[p.id]?.trim().length && storedKeys[p.id].trim().length > 3)).map((p) => p.id),
     );
-    const smartModels = getIntelligentByokWorkerModels(storedKeys, 3);
+    const smartModels = getIntelligentByokWorkerModels(storedKeys, 4);
 
     setWorkerModels((current) =>
-      Array.from({ length: 3 }, (_, index) => {
+      Array.from({ length: 4 }, (_, index) => {
         const cur = current[index];
         const exists = Boolean(cur && availablePromptModels.some((item) => item.id === cur));
         if (!exists) return smartModels[index];
@@ -732,8 +741,8 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
     if (mode !== 'auto') return;
 
     // Re-balance all nodes cleanly from configured BYOK keys
-    manualNodeOverridesRef.current = [false, false, false];
-    const smartModels = getIntelligentByokWorkerModels(storedKeys, 3);
+    manualNodeOverridesRef.current = [false, false, false, false];
+    const smartModels = getIntelligentByokWorkerModels(storedKeys, 4);
     setWorkerModels(smartModels);
     setModel(smartModels[0]);
     setProvider(getProviderForModel(smartModels[0]));
@@ -742,7 +751,7 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
     setAutoSizing(true);
     try {
       const recommendation = await analyzeSwarmIntelligence(objective.trim());
-      const recommendedWorkers = Math.min(3, Math.max(1, recommendation.recommended_workers || 1));
+      const recommendedWorkers = Math.min(4, Math.max(1, recommendation.recommended_workers || 1));
       setMaxAgents(recommendedWorkers);
       setAutoRecommendation(recommendation);
     } catch {
@@ -919,6 +928,7 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
   const [checkpoints, setCheckpoints] = useState<SwarmCheckpoint[]>([]);
   const [loadingCheckpoints, setLoadingCheckpoints] = useState(false);
   const [resumingId, setResumingId] = useState<string | null>(null);
+  const [replyingId, setReplyingId] = useState<string | null>(null);
   const [orpoFeedbackByRun, setOrpoFeedbackByRun] = useState<Record<string, 'good' | 'bad'>>({});
   const [flaggingRunId, setFlaggingRunId] = useState<string | null>(null);
   const [flagNote, setFlagNote] = useState('');
@@ -973,12 +983,16 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
     return counts;
   }, [allChatMessages]);
 
-  const filteredChatSessions = useMemo(() => {
+  const previousChatSessions = useMemo(() => {
     if (!chatSessions) return [];
-    if (!chatSearchQuery.trim()) return chatSessions;
+    return chatSessions.filter((s) => (sessionMessageCounts[s.id] || 0) > 0);
+  }, [chatSessions, sessionMessageCounts]);
+
+  const filteredChatSessions = useMemo(() => {
+    if (!chatSearchQuery.trim()) return previousChatSessions;
     const query = chatSearchQuery.toLowerCase();
-    return chatSessions.filter((s) => s.title.toLowerCase().includes(query));
-  }, [chatSessions, chatSearchQuery]);
+    return previousChatSessions.filter((s) => s.title.toLowerCase().includes(query));
+  }, [previousChatSessions, chatSearchQuery]);
 
   const resumeSession = useCallback(
     (sessionId: string) => {
@@ -1133,9 +1147,9 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
       return;
     }
 
-    const fallback = mcpServers.find((server) => server.name === 'figma') ?? mcpServers[0];
+    const fallback = mcpServers.find((server) => server.name === 'github') ?? mcpServers[0];
     setSelectedMcpServer(fallback.name);
-    setMcpEnvKey(fallback.env[0]?.key ?? (fallback.name === 'figma' ? 'FIGMA_API_TOKEN' : ''));
+    setMcpEnvKey(fallback.env[0]?.key ?? (fallback.name === 'github' ? 'GITHUB_PERSONAL_ACCESS_TOKEN' : ''));
   }, [mcpServers, selectedMcpServer]);
 
   // ── Fetch agents ──────────────────────────────────────────────────────────
@@ -1196,6 +1210,36 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
         toast.error(err instanceof Error ? err.message : 'Failed to resume swarm run');
       } finally {
         setResumingId(null);
+      }
+    },
+    [refresh],
+  );
+
+  const handleReplyRun = useCallback(
+    async (agent: SwarmAgent, message: string, attachments: SwarmAttachment[]) => {
+      setReplyingId(agent.id);
+      try {
+        const apiKey = getStoredApiKey(agent.provider) ?? undefined;
+        const workerModelsPayload = agent.worker_models?.map((wm) => ({
+          model: wm.model,
+          provider: wm.provider,
+          api_key: getStoredApiKey(wm.provider) ?? undefined,
+        }));
+        await replyToAgent(agent.id, {
+          message,
+          attachments,
+          api_key: apiKey,
+          worker_models: workerModelsPayload,
+        });
+        setSelectedId(agent.id);
+        setLogReconnectKey((k) => k + 1);
+        await refresh();
+        toast.success('Follow-up sent to agents');
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : 'Could not send follow-up');
+        throw err;
+      } finally {
+        setReplyingId(null);
       }
     },
     [refresh],
@@ -1266,7 +1310,7 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
       let launchMaxAgents = maxAgents;
       if (workerMode === 'auto') {
         const recommendation = await analyzeSwarmIntelligence(trimmedObjective);
-        launchMaxAgents = Math.min(3, Math.max(1, recommendation.recommended_workers || 1));
+        launchMaxAgents = Math.min(4, Math.max(1, recommendation.recommended_workers || 1));
         setMaxAgents(launchMaxAgents);
         setAutoRecommendation(recommendation);
       }
@@ -1357,6 +1401,10 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
   const selectedAgent = agents.find((a) => a.id === selectedId);
   const transferStatus = useMemo(() => getTransferStatus(logLines), [logLines]);
   const selectedMcpToken = mcpTokens.find((token) => token.key === mcpEnvKey);
+  const visibleMcpTokens = useMemo(
+    () => mcpTokens.filter((token) => token.key.toUpperCase() !== 'SQLITE_DB_PATH'),
+    [mcpTokens],
+  );
 
   const currentServerMeta = useMemo(
     () => getMcpServerMeta(selectedMcpServer),
@@ -1443,23 +1491,59 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
     setGithubConnected(false);
   };
 
+  const handlePickAllowedDir = async () => {
+    if (pickingFolder) return;
+    setPickingFolder(true);
+    try {
+      const result = await pickMcpDirectory();
+      if (!result.cancelled && result.path) {
+        const picked = result.path.trim();
+        if (!picked) return;
+        if (allowedDirs.includes(picked)) {
+          toast(`Folder already added: ${picked}`);
+          return;
+        }
+        const next = [...allowedDirs, picked];
+        setAllowedDirs(next);
+        setMcpToken(next.join(','));
+        toast.success(`Added folder: ${picked}`);
+      }
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Unable to open folder picker.');
+    } finally {
+      setPickingFolder(false);
+    }
+  };
+
+  const handleRemoveAllowedDir = (dirToRemove: string) => {
+    const next = allowedDirs.filter((d) => d !== dirToRemove);
+    setAllowedDirs(next);
+    setMcpToken(next.join(','));
+  };
+
   const handleSaveMcpToken = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!mcpEnvKey.trim() || !mcpToken.trim() || savingMcpToken) return;
+    const isFilesystem = selectedMcpServer === 'filesystem';
+    const envKeyToSave = isFilesystem ? 'ALLOWED_DIRECTORIES' : mcpEnvKey.trim().toUpperCase();
+    const tokenToSave = isFilesystem ? allowedDirs.join(',') : mcpToken.trim();
+
+    if (!envKeyToSave || !tokenToSave || savingMcpToken) return;
 
     setSavingMcpToken(true);
     setMcpMessage(null);
     try {
       await saveMcpToken({
         server_name: selectedMcpServer || undefined,
-        env_key: mcpEnvKey.trim().toUpperCase(),
-        token: mcpToken.trim(),
+        env_key: envKeyToSave,
+        token: tokenToSave,
       });
-      setMcpToken('');
+      if (!isFilesystem) {
+        setMcpToken('');
+      }
       toast.success(
         selectedMcpServer
-          ? `${mcpEnvKey.trim().toUpperCase()} saved for ${getMcpServerMeta(selectedMcpServer).displayName}.`
-          : `${mcpEnvKey.trim().toUpperCase()} updated in tools .env.`,
+          ? `${envKeyToSave} saved for ${getMcpServerMeta(selectedMcpServer).displayName}.`
+          : `${envKeyToSave} updated in tools .env.`,
       );
       await refreshMcpServers();
     } catch (error) {
@@ -1854,12 +1938,12 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
                 {/* Left: Mission Brief AI Prompt Toolbar (lg:col-span-7) */}
                 <div className="lg:col-span-7 flex flex-col min-h-0 h-full gap-3">
                   {/* Quick-resume recent chat chips if any */}
-                  {chatSessions && chatSessions.length > 0 && (
+                  {previousChatSessions.length > 0 && (
                     <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 flex-shrink-0">
                       <span className="text-[11px] text-slate-500 flex-shrink-0">
                         Recent
                       </span>
-                      {chatSessions.slice(0, 4).map((s) => (
+                      {previousChatSessions.slice(0, 4).map((s) => (
                         <button
                           key={s.id}
                           type="button"
@@ -1885,7 +1969,7 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
 
                       <div className="flex items-center gap-2">
                         <div className="flex items-center rounded-lg border border-white/[0.07] bg-black/30 p-0.5" role="group" aria-label="Worker count">
-                          {[1, 2, 3].map((count) => (
+                          {[1, 2, 3, 4].map((count) => (
                             <button
                               key={count}
                               type="button"
@@ -1907,24 +1991,31 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                      {workerModels.slice(0, maxAgents).map((workerModel, index) => (
-                        <div key={index} className="min-w-0">
-                          <div className="mb-1 flex items-center justify-between">
-                            <span className="text-[11px] font-medium text-slate-400">
-                              Node {index + 1}
-                            </span>
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
+                      {workerModels.slice(0, maxAgents).map((workerModel, index) => {
+                        const persona = getAgentPersona(index);
+                        return (
+                          <div key={index} className="min-w-0">
+                            <div className="mb-1.5 flex items-center gap-1.5">
+                              <AgentBotAvatar agent={index} size={20} state="default" />
+                              <span className="text-[11.5px] font-medium text-white/90 truncate">
+                                {persona.name}
+                              </span>
+                              <span className="text-[10.5px] text-white/40 truncate">
+                                · {persona.role}
+                              </span>
+                            </div>
+                            <SwarmModelSelect
+                              value={workerModel}
+                              onChange={(value) => handleWorkerModelChange(index, value)}
+                              models={availablePromptModels}
+                              onOpenByok={() => setShowByokModal(true)}
+                              className="w-full"
+                              align={index === 0 ? 'start' : index === workerModels.slice(0, maxAgents).length - 1 ? 'end' : 'center'}
+                            />
                           </div>
-                          <SwarmModelSelect
-                            value={workerModel}
-                            onChange={(value) => handleWorkerModelChange(index, value)}
-                            models={availablePromptModels}
-                            onOpenByok={() => setShowByokModal(true)}
-                            className="w-full"
-                            align={index === 0 ? 'start' : index === 2 ? 'end' : 'center'}
-                          />
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                     {workerMode === 'auto' && autoRecommendation && (
                       <p className="mt-2.5 text-[11px] font-mono text-slate-400">
@@ -2026,9 +2117,9 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
                       >
                         <MessageSquare className="size-3.5" />
                         History
-                        {chatSessions && chatSessions.length > 0 && (
+                        {previousChatSessions.length > 0 && (
                           <span className="font-mono text-[10px] text-slate-400">
-                            {chatSessions.length}
+                            {previousChatSessions.length}
                           </span>
                         )}
                       </button>
@@ -2303,11 +2394,16 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
                         </div>
                         <div className="space-y-2.5 divide-y divide-white/[0.06]">
                           <div className="flex items-center justify-between gap-3">
-                            <div className="min-w-0 flex-1">
-                              <p className="text-xs font-medium text-white/90">Google Workspace</p>
-                              <p className={cn('text-[11px] truncate', isGoogleConnected ? 'text-[#30d158]' : 'text-white/45')}>
-                                {gmailEmail ? gmailEmail : isGoogleConnected ? 'Connected' : 'Gmail, Drive, Docs, Sheets & Calendar'}
-                              </p>
+                            <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                              <div className="flex size-8 flex-shrink-0 items-center justify-center rounded-lg border border-white/[0.08] bg-white/[0.04]">
+                                {renderMcpServerIcon('google_workspace', 'size-4')}
+                              </div>
+                              <div className="min-w-0 flex-1">
+                                <p className="text-xs font-medium text-white/90">Google Workspace</p>
+                                <p className={cn('text-[11px] truncate', isGoogleConnected ? 'text-[#30d158]' : 'text-white/45')}>
+                                  {gmailEmail ? gmailEmail : isGoogleConnected ? 'Connected' : 'Gmail, Drive, Docs, Sheets & Calendar'}
+                                </p>
+                              </div>
                             </div>
                             {isGoogleConnected ? (
                               <button
@@ -2341,11 +2437,16 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
                           </div>
 
                           <div className="flex items-center justify-between gap-3 pt-2.5">
-                            <div className="min-w-0 flex-1">
-                              <p className="text-xs font-medium text-white/90">GitHub</p>
-                              <p className={cn('text-[11px] truncate', isGithubConnected ? 'text-[#30d158]' : 'text-white/45')}>
-                                {githubLogin ? `@${githubLogin}` : isGithubConnected ? 'Connected' : 'Repos, issues & code search'}
-                              </p>
+                            <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                              <div className="flex size-8 flex-shrink-0 items-center justify-center rounded-lg border border-white/[0.08] bg-white/[0.04]">
+                                {renderMcpServerIcon('github', 'size-4')}
+                              </div>
+                              <div className="min-w-0 flex-1">
+                                <p className="text-xs font-medium text-white/90">GitHub</p>
+                                <p className={cn('text-[11px] truncate', isGithubConnected ? 'text-[#30d158]' : 'text-white/45')}>
+                                  {githubLogin ? `@${githubLogin}` : isGithubConnected ? 'Connected' : 'Repos, issues & code search'}
+                                </p>
+                              </div>
                             </div>
                             {isGithubConnected ? (
                               <button
@@ -2738,9 +2839,9 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
                     {/* Inspector content */}
                     <div className="min-h-0 flex-1 overflow-hidden">
                       {/* Pipeline / DAG */}
-                      <div className={`h-full min-h-0 ${inspectorTab === 'dag' ? 'grid grid-rows-[minmax(240px,42%)_1fr]' : 'hidden'}`}>
-                        <div className="border-b border-white/[0.08] p-4">
-                          <div className="mb-3 flex items-center justify-between">
+                      <div className={`h-full min-h-0 ${inspectorTab === 'dag' ? 'grid grid-rows-[minmax(250px,48%)_1fr]' : 'hidden'}`}>
+                        <div className="flex min-h-0 flex-col overflow-hidden border-b border-white/[0.08] p-4">
+                          <div className="mb-2.5 flex flex-shrink-0 items-center justify-between">
                             <span className="text-xs font-semibold text-white/85">Pipeline</span>
                             <button
                               type="button"
@@ -2751,7 +2852,9 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
                               Open Browser ({selectedAgent.max_agents})
                             </button>
                           </div>
-                          <SwarmDagGraph agent={selectedAgent} logLines={logLines} />
+                          <div className="min-h-0 flex-1 overflow-hidden">
+                            <SwarmDagGraph agent={selectedAgent} logLines={logLines} />
+                          </div>
                         </div>
                         <div className="min-h-0 overflow-y-auto p-4 font-mono text-xs">
                           <div className="mb-3 flex items-center justify-between border-b border-white/[0.07] pb-2 font-sans">
@@ -2811,6 +2914,8 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
                               .then((res) => setWorkspaceState(res.workspace))
                               .catch(() => {});
                           }}
+                          onReply={(msg, atts) => handleReplyRun(selectedAgent, msg, atts)}
+                          replyBusy={replyingId === selectedAgent.id}
                         />
                       </div>
 
@@ -2848,7 +2953,8 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
                       </div>
 
                       {/* Output Tab */}
-                      <div className={`h-full overflow-y-auto p-6 ${inspectorTab === 'output' ? 'block' : 'hidden'}`}>
+                      <div className={`h-full min-h-0 flex-col ${inspectorTab === 'output' ? 'flex' : 'hidden'}`}>
+                        <div className="min-h-0 flex-1 overflow-y-auto p-6">
                         <div className="mx-auto max-w-3xl">
                           <div className="mb-5 flex items-center justify-between gap-3 border-b border-white/[0.08] pb-4">
                             <h3 className="text-sm font-semibold text-white">Output</h3>
@@ -3020,6 +3126,17 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
                             </div>
                           )}
                         </div>
+                        </div>
+                        <SwarmReplyBar
+                          onSend={(msg, atts) => handleReplyRun(selectedAgent, msg, atts)}
+                          busy={replyingId === selectedAgent.id}
+                          disabled={!isTerminal(selectedAgent.status)}
+                          placeholder={
+                            !isTerminal(selectedAgent.status)
+                              ? 'Agents are working… reply once this step finishes'
+                              : 'Reply to agents with changes or follow up (attach images or files)…'
+                          }
+                        />
                       </div>
 
                       {/* Checkpoints Tab */}
@@ -3075,9 +3192,10 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
                                     </div>
                                     <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-white/40">
                                       {cp.has_plan && <span>Plan</span>}
-                                      {cp.has_out_a && <span>· Agent-A</span>}
-                                      {cp.has_out_b && <span>· Agent-B</span>}
-                                      {cp.has_out_c && <span>· Agent-C</span>}
+                                      {cp.has_out_a && <span>· {getAgentPersona('Agent-A').name}</span>}
+                                      {cp.has_out_b && <span>· {getAgentPersona('Agent-B').name}</span>}
+                                      {cp.has_out_c && <span>· {getAgentPersona('Agent-C').name}</span>}
+                                      {cp.has_out_d && <span>· {getAgentPersona('Agent-D').name}</span>}
                                       {cp.has_final && <span>· Final</span>}
                                     </div>
                                   </div>
@@ -3183,7 +3301,7 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
                     <h3 className="text-sm font-semibold text-white flex items-center gap-1.5">
                       <span>Active MCP Tokens</span>
                       <span className="rounded-full bg-white/10 px-1.5 py-0.2 text-[10px] font-mono text-white/70">
-                        {mcpTokens.length}
+                        {visibleMcpTokens.length}
                       </span>
                     </h3>
                     <p className="mt-0.5 text-[11px]" style={{ color: 'var(--prism-muted)' }}>
@@ -3191,7 +3309,7 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
                     </p>
                   </div>
                   <div className="flex items-center gap-2">
-                    {mcpTokens.length > 0 && (
+                    {visibleMcpTokens.length > 0 && (
                       <button
                         type="button"
                         onClick={() => {
@@ -3223,7 +3341,7 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
 
                 {/* Token List with Brand Logos */}
                 <div className="min-h-0 flex-1 space-y-2 overflow-y-auto pr-1">
-                  {mcpTokens.length === 0 && (
+                  {visibleMcpTokens.length === 0 && (
                     <div
                       className="rounded-xl p-6 text-xs text-center flex flex-col items-center justify-center gap-2"
                       style={{
@@ -3239,7 +3357,7 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
                       </p>
                     </div>
                   )}
-                  {mcpTokens.map((token) => {
+                  {visibleMcpTokens.map((token) => {
                     const active = token.key === mcpEnvKey;
                     const tokenServer =
                       getMcpServerForEnvKey(token.key) ??
@@ -3314,7 +3432,8 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
                                 isGithubConnected &&
                                 ['GITHUB_PERSONAL_ACCESS_TOKEN', 'GITHUB_TOKEN'].includes(upperKey);
                               const coveredByOauth = coveredByGoogleOauth || coveredByGithubOauth;
-                              const isReady = token.configured || coveredByOauth;
+                              const isDefaultWorkspace = upperKey === 'ALLOWED_DIRECTORIES' && !token.configured;
+                              const isReady = token.configured || coveredByOauth || isDefaultWorkspace;
                               return (
                                 <span
                                   className="rounded-full px-2 py-0.5 text-[10px]"
@@ -3324,7 +3443,13 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
                                     color: isReady ? 'var(--prism-primary)' : '#fbbf24',
                                   }}
                                 >
-                                  {token.configured ? 'configured' : coveredByOauth ? 'oauth' : 'missing'}
+                                  {token.configured
+                                    ? 'configured'
+                                    : coveredByOauth
+                                      ? 'oauth'
+                                      : isDefaultWorkspace
+                                        ? 'default'
+                                        : 'missing'}
                                 </span>
                               );
                             })()}
@@ -3672,63 +3797,65 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
                     </div>
                   )}
 
-                  {/* Manual Environment Variable Key & Secret Token (hidden by default for OAuth servers) */}
+                  {/* Manual Secret Token / Allowed Directories (hidden by default for OAuth servers) */}
                   {(
                     (selectedMcpServer !== 'gmail' && selectedMcpServer !== 'google_drive' && selectedMcpServer !== 'github') ||
                     ((selectedMcpServer === 'gmail' || selectedMcpServer === 'google_drive') && showManualGoogleOverride) ||
                     (selectedMcpServer === 'github' && showManualGithubOverride)
                   ) && (
-                    <>
-                      <div>
-                        <label style={labelStyle}>Environment Variable Key</label>
-                        <input
-                          type="text"
-                          value={mcpEnvKey}
-                          onChange={(e) => setMcpEnvKey(e.target.value.toUpperCase())}
-                          placeholder={currentServerMeta.primaryEnvKey}
-                          style={inputStyle}
-                        />
-
-                        {/* Quick-select pills for recommended keys */}
-                        {currentServerMeta.envKeys.length > 0 && (
-                          <div className="mt-1.5 flex flex-wrap gap-1.5">
-                            {currentServerMeta.envKeys.map((env) => (
-                              <button
-                                key={env.key}
-                                type="button"
-                                onClick={() => setMcpEnvKey(env.key)}
-                                className={`rounded-md px-2 py-0.5 text-[10px] font-mono transition-all ${
-                                  mcpEnvKey === env.key
-                                    ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
-                                    : 'bg-white/[0.04] text-white/50 border border-white/[0.06] hover:bg-white/10 hover:text-white'
-                                }`}
-                              >
-                                {env.key}
-                              </button>
-                            ))}
-                          </div>
+                    <div>
+                      <div className="flex items-center justify-between mb-1">
+                        <label style={{ ...labelStyle, marginBottom: 0 }}>
+                          {selectedMcpServer === 'filesystem' ? 'Allowed Directories' : 'Secret API Token / Credential'}
+                        </label>
+                        {selectedMcpServer !== 'filesystem' && (
+                          <button
+                            type="button"
+                            onClick={() => setShowPassword(!showPassword)}
+                            className="flex items-center gap-1 text-[10px] text-white/40 hover:text-white transition-colors"
+                          >
+                            {showPassword ? <EyeOff className="size-3" /> : <Eye className="size-3" />}
+                            <span>{showPassword ? 'Hide' : 'Reveal'}</span>
+                          </button>
                         )}
                       </div>
 
-                      <div>
-                        <div className="flex items-center justify-between mb-1">
-                          <label style={{ ...labelStyle, marginBottom: 0 }}>
-                            {selectedMcpServer === 'filesystem' ? 'Allowed Directories' : 'Secret API Token / Credential'}
-                          </label>
-                          {selectedMcpServer !== 'filesystem' && (
-                            <button
-                              type="button"
-                              onClick={() => setShowPassword(!showPassword)}
-                              className="flex items-center gap-1 text-[10px] text-white/40 hover:text-white transition-colors"
-                            >
-                              {showPassword ? <EyeOff className="size-3" /> : <Eye className="size-3" />}
-                              <span>{showPassword ? 'Hide' : 'Reveal'}</span>
-                            </button>
+                      {selectedMcpServer === 'filesystem' ? (
+                        <div className="space-y-2">
+                          <button
+                            type="button"
+                            onClick={handlePickAllowedDir}
+                            disabled={pickingFolder}
+                            className="inline-flex h-[42px] w-full items-center justify-center gap-2 rounded-xl border border-emerald-500/35 bg-emerald-500/12 px-4 text-xs font-semibold text-emerald-300 transition-colors hover:bg-emerald-500/20 disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
+                          >
+                            <FolderOpen className="size-4" />
+                            {pickingFolder ? 'Waiting for Folder Selection...' : 'Open Folder to Allow'}
+                          </button>
+
+                          {allowedDirs.length > 0 && (
+                            <div className="flex flex-wrap gap-1.5">
+                              {allowedDirs.map((dir) => (
+                                <span
+                                  key={dir}
+                                  className="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-white/10 bg-white/[0.04] px-2.5 py-1 text-[11px] font-mono text-white/85"
+                                >
+                                  <span className="truncate">{dir}</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleRemoveAllowedDir(dir)}
+                                    aria-label={`Remove ${dir}`}
+                                    className="text-white/40 hover:text-red-400 transition-colors cursor-pointer"
+                                  >
+                                    <X className="size-3" />
+                                  </button>
+                                </span>
+                              ))}
+                            </div>
                           )}
                         </div>
-
+                      ) : (
                         <input
-                          type={showPassword || selectedMcpServer === 'filesystem' ? 'text' : 'password'}
+                          type={showPassword ? 'text' : 'password'}
                           value={mcpToken}
                           onChange={(e) => setMcpToken(e.target.value)}
                           placeholder={
@@ -3737,8 +3864,8 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
                           }
                           style={inputStyle}
                         />
-                      </div>
-                    </>
+                      )}
+                    </div>
                   )}
 
                   {/* Filesystem Special */}
@@ -3803,7 +3930,12 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
                     <GradientButton
                       type="submit"
                       loading={savingMcpToken}
-                      disabled={savingMcpToken || !mcpEnvKey.trim() || !mcpToken.trim()}
+                      disabled={
+                        savingMcpToken ||
+                        (selectedMcpServer === 'filesystem'
+                          ? allowedDirs.length === 0
+                          : !mcpEnvKey.trim() || !mcpToken.trim())
+                      }
                       variant="emerald"
                       className="h-10 w-full text-xs font-bold mt-1"
                       icon={<KeyRound className="size-3.5" />}

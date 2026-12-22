@@ -102,15 +102,15 @@ except ImportError:
     def _orpo_record_feedback(prompt, rating, **kwargs): return {"ok": False, "error": "ORPO unavailable"}
     def _orpo_list_mistakes(query=None, limit=20): return []
     def _orpo_list_preferences(limit=20): return []
-    def _plan_swarm_tasks(objective, max_agents=3):
+    def _plan_swarm_tasks(objective, max_agents=4):
         return {
             "tab_mode": "separate_tabs" if max_agents >= 2 else "same_tab",
             "reason": "Semantic planner unavailable; using default worker layout.",
             "urls": [],
             "clauses": [objective],
             "assignments": [
-                {"worker": f"Agent-{chr(65 + i)}", "role": ["Navigator", "Analyst", "Verifier"][i], "subtask": objective, "target_url": None, "tab_id": "shared-tab" if max_agents == 1 else f"Agent-{chr(65 + i)}", "tab_label": "Shared Tab" if max_agents == 1 else f"Tab {i + 1}"}
-                for i in range(max(1, min(3, max_agents)))
+                {"worker": f"Agent-{chr(65 + i)}", "role": ["Navigator", "Analyst", "MCP Manager", "Verifier"][i], "subtask": objective, "target_url": None, "tab_id": "shared-tab" if max_agents == 1 else f"Agent-{chr(65 + i)}", "tab_label": "Shared Tab" if max_agents == 1 else f"Tab {i + 1}"}
+                for i in range(max(1, min(4, max_agents)))
             ],
             "semantic_model": {"backend": "fallback", "index_vectors": 0},
         }
@@ -240,39 +240,34 @@ def _record_runtime_event(agent: dict, request: "CreateAgentRequest", started: f
 def _resolve_path(raw_path: str, prefer_backend: bool = True) -> pathlib.Path:
     """
     Intelligently resolve a path provided by the LLM.
-    
-    If the path mentions 'backend' or starts with common backend-relative paths,
-    resolve it relative to HIVE_BACKEND_DIR. Otherwise use WORKSPACE_ROOT.
-    
-    Args:
-        raw_path: The path string from the LLM (can be relative or absolute)
-        prefer_backend: If True, default to HIVE_BACKEND_DIR for relative paths
-        
-    Returns:
-        Resolved absolute pathlib.Path
+    Maps virtual `/workspace/...` prefixes to WORKSPACE_ROOT cleanly.
     """
-    p = pathlib.Path(raw_path)
-    
+    cleaned = str(raw_path or "").strip()
+    ws_norm = cleaned.replace("\\", "/")
+    if ws_norm == "/workspace" or ws_norm.startswith("/workspace/"):
+        rel = ws_norm[len("/workspace"):].lstrip("/")
+        return pathlib.Path(WORKSPACE_ROOT) / rel if rel else pathlib.Path(WORKSPACE_ROOT)
+
+    p = pathlib.Path(cleaned)
+
     # Already absolute - use as-is
     if p.is_absolute():
         return p
-    
+
     # Path explicitly mentions backend
-    if "backend" in raw_path:
-        # Strip the backend prefix if present
-        clean_path = raw_path.replace("backend/", "").replace("backend\\", "")
+    if "backend" in cleaned:
+        clean_path = cleaned.replace("backend/", "").replace("backend\\", "")
         return pathlib.Path(HIVE_BACKEND_DIR) / clean_path
-    
+
     # Common backend-relative paths
     backend_indicators = ["test_", "hive/", ".env", "requirements.txt", "muliti-agent"]
-    if any(indicator in raw_path for indicator in backend_indicators):
-        return pathlib.Path(HIVE_BACKEND_DIR) / raw_path
-    
+    if any(indicator in cleaned for indicator in backend_indicators):
+        return pathlib.Path(HIVE_BACKEND_DIR) / cleaned
+
     # Default behavior
     if prefer_backend:
-        return pathlib.Path(HIVE_BACKEND_DIR) / raw_path
-    else:
-        return pathlib.Path(WORKSPACE_ROOT) / raw_path
+        return pathlib.Path(HIVE_BACKEND_DIR) / cleaned
+    return pathlib.Path(WORKSPACE_ROOT) / cleaned
 
 # ---------------------------------------------------------------------------
 # Pydantic models
@@ -289,7 +284,7 @@ class CreateAgentRequest(BaseModel):
     model: str = "nvidia/nemotron-3.5-lightning-30b-a3b"  # NVIDIA NIM
     provider: str = "nvidia"           # nvidia | groq | openai | anthropic | google | openrouter | deepseek
     api_key: Optional[str] = None      # BYOK user key
-    max_agents: int = 3
+    max_agents: int = 4
     human_in_loop: bool = True
     chat_history: list[ChatContextMessage] = Field(default_factory=list)
     user_id: Optional[str] = None  # per-user Google Workspace MCP owner (Google sub)
@@ -301,6 +296,23 @@ class CreateAgentRequest(BaseModel):
 class ApproveAgentRequest(BaseModel):
     approved: bool
     message: Optional[str] = None
+
+
+class AttachmentPayload(BaseModel):
+    name: str
+    mime_type: str = "application/octet-stream"
+    size: int = 0
+    kind: str = "text"  # "image" | "text" | "binary"
+    data_url: Optional[str] = None
+    text_content: Optional[str] = None
+    base64: Optional[str] = None
+
+
+class ReplyAgentRequest(BaseModel):
+    message: str = ""
+    attachments: list[AttachmentPayload] = Field(default_factory=list)
+    api_key: Optional[str] = None
+    worker_models: list[dict[str, str]] = Field(default_factory=list)
 
 
 class ResumeAgentRequest(BaseModel):
@@ -361,13 +373,6 @@ def _mask_token(value: str) -> str:
 
 
 DEFAULT_MCP_SERVERS = {
-    "figma": {
-        "transport": "stdio",
-        "command": "npx",
-        "args": ["-y", "@modelcontextprotocol/server-figma"],
-        "description": "Inspect Figma design files, components, styles, design tokens, and export vector/raster assets.",
-        "env": {"FIGMA_API_TOKEN": "${FIGMA_API_TOKEN}"},
-    },
     "google_drive": {
         "transport": "stdio",
         "command": "npx",
@@ -492,9 +497,9 @@ def _build_system_prompt(
     role_lower = (worker_role or "").lower()
     is_code_worker = bool(
         worker_role
-        and any(k in role_lower for k in ("architect", "builder", "reviewer", "code workspace"))
+        and any(k in role_lower for k in ("architect", "builder", "tester", "reviewer", "code workspace"))
     )
-    if not is_code_worker and objective:
+    if not is_code_worker and objective and "mcp manager" not in role_lower:
         try:
             from langgraph_swarm import _is_coding_task, _needs_tools
             if _is_coding_task(objective) and not _needs_tools(objective):
@@ -514,7 +519,7 @@ def _build_system_prompt(
             '  4. Delete a file: ```json\n{"tool": "workspace_delete_file", "arguments": {"path": "old.js"}}\n```\n'
             '  5. Run a command/check/test/compile: ```json\n{"tool": "workspace_run", "arguments": {"command": "check index.html"}}\n```\n'
             '     (Or pass `"entry_file": "main.py"` / `"command": "python main.py"` / `"command": "node index.js"` / `"command": "gcc main.c"`.)\n'
-            "- NEVER use `browser_*` tools, DuckDuckGo search, or host filesystem tools (`write_file`, `terminal`).\n"
+            "- NEVER use `browser_*` tools, web search, or host filesystem tools (`write_file`, `terminal`).\n"
             "- If a check/command fails, read the error, fix the file with `workspace_write_file`, and re-run `workspace_run` until it passes.\n"
             "- When all files are written and verified in the Workspace, respond with a brief summary (files created, checks run, issues fixed) — NO raw code dump.\n\n"
         )
@@ -573,9 +578,7 @@ def _build_system_prompt(
                     else:
                         resolved_env[env_key] = "SET" if env_val else "UNSET"
 
-                if name == "figma":
-                    base += f"- **figma** ({resolved_env.get('FIGMA_API_TOKEN', 'UNSET')}): Figma REST specs/components/styles from file URL key (`/file/<KEY>/`).\n"
-                elif name == "google_drive":
+                if name == "google_drive":
                     base += "- **google_drive**: covered by Google Workspace OAuth (`gdrive_*`).\n"
                 elif name == "github":
                     base += "- **github**: `github_get_repo(owner, repo)`, `github_search_code(query)`, `github_list_issues(owner, repo, state)`, `github_create_pr(owner, repo, title, head, base)`, `github_get_commit(owner, repo, commit_sha)`.\n"
@@ -584,7 +587,12 @@ def _build_system_prompt(
                 elif name == "filesystem":
                     base += "- **filesystem**: `read_file(path)`, `write_file(path, content)`, `edit_file(path, mode, ...)`, `search_files(pattern, target)`, `create_directory(path)`, `delete_file(path, recursive)`, `move_file(source, destination)`, `copy_file(source, destination)`, `list_directory_tree(path, max_depth)`, `get_file_metadata(path)`.\n"
                 elif name == "terminal":
-                    base += "- **terminal**: `terminal(command, cwd?, timeout?)` in workspace root; OS tools (`system_info`, `disk_usage`, `list_processes`, `package_manager`, `install_package`, `create_archive`, `extract_archive`, `ping_host`, `dns_lookup`).\n"
+                    os_hint = (
+                        "Host is Windows (PowerShell 5.1; use ';' not '&&', relative paths like 'output.pdf' instead of '/workspace/output.pdf', never Linux 'dpkg'/'which'; for PDFs write a script with relative paths using `reportlab`/`pypdf` and run it with `python script.py`)."
+                        if os.name == "nt"
+                        else "Host is POSIX shell; use relative filenames instead of '/workspace/...'."
+                    )
+                    base += f"- **terminal**: `terminal(command, cwd?, timeout?)` in workspace root ({os_hint}); OS tools (`system_info`, `disk_usage`, `list_processes`, `package_manager`, `install_package`, `create_archive`, `extract_archive`, `ping_host`, `dns_lookup`).\n"
                 elif name == "sqlite":
                     base += f"- **sqlite** ({resolved_env.get('SQLITE_DB_PATH', 'UNSET')}): `read_query(sql)`, `write_query(sql)`, `list_tables()`, `describe_table(table)`, `create_table(sql)`.\n"
                 elif name == "memory":
@@ -594,7 +602,8 @@ def _build_system_prompt(
                         "- **browser** (Playwright): `browser_navigate(url)`, `browser_click(selector?, text?, x?, y?)`, "
                         "`browser_type(selector, text, submit?)`, `browser_scroll(direction, amount?)`, "
                         "`browser_extract(selector?, include_links?)`, `browser_screenshot(full_page?)`, `browser_close()`. "
-                        "Use DuckDuckGo URL `https://duckduckgo.com/?q=<query>` when web search has no explicit URL.\n"
+                        "Use ONLY Bing search URL `https://www.bing.com/search?q=<query>` (never Google or DuckDuckGo) when web search has no explicit URL. "
+                        "If any page returns `[BLOCKED_BY_CAPTCHA]`, never try to solve, click through, wait out, or bypass it — immediately skip to another search result or open source (e.g., official manufacturer spec pages, Wikipedia, or Bing snippets).\n"
                     )
             base += "\n"
     except (FileNotFoundError, json.JSONDecodeError):
@@ -842,6 +851,92 @@ async def _call_groq(
         raise
 
 
+def _extract_pdf_text_bytes(raw_bytes: bytes) -> str:
+    try:
+        import io
+        from pypdf import PdfReader
+
+        reader = PdfReader(io.BytesIO(raw_bytes))
+        pages = [(p.extract_text() or "").strip() for p in reader.pages[:12]]
+        return "\n\n".join(t for t in pages if t)[:24_000]
+    except Exception:
+        return ""
+
+
+def _materialize_reply_attachments(
+    agent_id: str,
+    attachments: list[AttachmentPayload],
+) -> tuple[str, list[str]]:
+    """Persist uploaded attachments into the run's workspace and build readable context + image URLs."""
+    import base64 as _b64
+
+    if not attachments:
+        return "", []
+
+    from workspace_agent import get_workspace_dir, get_workspace_state, write_workspace_file
+
+    ws_dir = get_workspace_dir(agent_id)
+    ws_dir.mkdir(parents=True, exist_ok=True)
+    ws_enabled = bool(get_workspace_state(agent_id).get("enabled"))
+
+    context_parts: list[str] = ["## User-Attached Files & Images"]
+    image_urls: list[str] = []
+
+    for att in attachments[:8]:
+        safe_name = re.sub(r"[^A-Za-z0-9_.\-]", "_", pathlib.Path(att.name or "file.txt").name) or "attachment.bin"
+        target_rel = f"attachments/{safe_name}"
+        target_path = (ws_dir / target_rel).resolve()
+        target_path.parent.mkdir(parents=True, exist_ok=True)
+
+        if att.kind == "image" and att.data_url:
+            image_urls.append(att.data_url)
+            try:
+                header, _, b64_part = att.data_url.partition(",")
+                if b64_part:
+                    target_path.write_bytes(_b64.b64decode(b64_part))
+            except Exception:
+                pass
+            context_parts.append(f"- Image attached: `{target_rel}` ({att.mime_type})")
+        elif att.text_content is not None:
+            txt = att.text_content[:30_000]
+            if ws_enabled:
+                write_workspace_file(agent_id, safe_name, txt, worker="User")
+            else:
+                target_path.write_text(txt, encoding="utf-8", errors="replace")
+            context_parts.append(f"- File `{safe_name}` ({att.size} bytes):\n```\n{txt[:6000]}\n```")
+        elif att.base64:
+            try:
+                raw_bytes = _b64.b64decode(att.base64)
+                target_path.write_bytes(raw_bytes)
+                if safe_name.lower().endswith(".pdf") or att.mime_type == "application/pdf":
+                    extracted = _extract_pdf_text_bytes(raw_bytes)
+                    if extracted:
+                        context_parts.append(f"- PDF `{safe_name}` extracted text:\n```\n{extracted[:8000]}\n```")
+                    else:
+                        context_parts.append(f"- PDF saved to `{target_rel}` ({len(raw_bytes)} bytes).")
+                else:
+                    context_parts.append(f"- Binary file saved to `{target_rel}` ({att.mime_type}, {len(raw_bytes)} bytes).")
+            except Exception as exc:
+                context_parts.append(f"- Attachment `{safe_name}` could not be decoded: {exc}")
+
+    return "\n".join(context_parts), image_urls
+
+
+_run_images: dict[str, list[str]] = {}
+
+
+def _attach_images_to_messages(final_messages: list[dict], image_urls: Optional[list[str]]) -> list[dict]:
+    if not image_urls or not final_messages:
+        return final_messages
+    last = final_messages[-1]
+    if last.get("role") != "user" or not isinstance(last.get("content"), str):
+        return final_messages
+    content_blocks: list[dict[str, Any]] = [{"type": "text", "text": last["content"]}]
+    for url in image_urls[:3]:
+        content_blocks.append({"type": "image_url", "image_url": {"url": url}})
+    return [*final_messages[:-1], {**last, "content": content_blocks}]
+
+
 async def _call_openai(
     model: str, 
     objective: str, 
@@ -869,14 +964,26 @@ async def _call_openai(
     # Add objective as user message if provided
     if objective:
         final_messages.append({"role": "user", "content": objective})
-    
-    response = await client.chat.completions.create(
-        model=model,
-        messages=final_messages,
-        temperature=0.7,
-        max_tokens=4096,
-        stop=["```\n\n", "```\n", "\n\n\n"],  # Stop after tool call code blocks
-    )
+    vision_messages = _attach_images_to_messages(final_messages, getattr(_call_openai, "_pending_images", None))
+
+    try:
+        response = await client.chat.completions.create(
+            model=model,
+            messages=vision_messages,
+            temperature=0.7,
+            max_tokens=4096,
+            stop=["```\n\n", "```\n", "\n\n\n"],  # Stop after tool call code blocks
+        )
+    except Exception:
+        if vision_messages is final_messages:
+            raise
+        response = await client.chat.completions.create(
+            model=model,
+            messages=final_messages,
+            temperature=0.7,
+            max_tokens=4096,
+            stop=["```\n\n", "```\n", "\n\n\n"],
+        )
     return response.choices[0].message.content or "(No response generated)"
 
 
@@ -996,10 +1103,12 @@ async def _call_nvidia(
     if objective:
         final_messages.append({"role": "user", "content": objective})
 
-    async def _stream_nvidia(target_model: str) -> str:
+    vision_messages = _attach_images_to_messages(final_messages, getattr(_call_nvidia, "_pending_images", None))
+
+    async def _stream_nvidia(target_model: str, msgs: list[dict]) -> str:
         kwargs: dict = {
             "model": target_model,
-            "messages": final_messages,
+            "messages": msgs,
             "temperature": 0.8 if "nemotron-3.5" not in target_model else 1,
             "top_p": 0.95,
             "max_tokens": 8192,
@@ -1022,11 +1131,16 @@ async def _call_nvidia(
 
     fallback_model = "nvidia/nemotron-3.5-lightning-30b-a3b"
     try:
-        return await _stream_nvidia(model)
+        return await _stream_nvidia(model, vision_messages)
     except Exception as exc:
+        if vision_messages is not final_messages:
+            try:
+                return await _stream_nvidia(model, final_messages)
+            except Exception as text_exc:
+                exc = text_exc
         err_str = str(exc)
         if model != fallback_model and ("410" in err_str or "404" in err_str or "not found" in err_str.lower() or "gone" in err_str.lower()):
-            return await _stream_nvidia(fallback_model)
+            return await _stream_nvidia(fallback_model, final_messages)
         raise
 
 
@@ -1150,6 +1264,95 @@ _TOOL_CALL_RE = re.compile(
 )
 
 
+def _parse_tool_json_tolerant(raw: str) -> Optional[dict]:
+    """Parse tool-call JSON strictly, or recover unescaped quotes inside string args."""
+    candidate = (raw or "").strip()
+    if not candidate:
+        return None
+    try:
+        obj = json.loads(candidate)
+        return obj if isinstance(obj, dict) and "tool" in obj else None
+    except json.JSONDecodeError:
+        pass
+
+    # Recover truncated / extra-brace JSON first
+    start = candidate.find("{")
+    if start >= 0:
+        snippet = candidate[start:]
+        depth = 0
+        in_str = False
+        esc = False
+        for idx, ch in enumerate(snippet):
+            if esc:
+                esc = False
+            elif ch == "\\" and in_str:
+                esc = True
+            elif ch == '"':
+                in_str = not in_str
+            elif not in_str:
+                if ch == "{":
+                    depth += 1
+                elif ch == "}":
+                    depth -= 1
+                    if depth == 0:
+                        try:
+                            obj = json.loads(snippet[: idx + 1])
+                            if isinstance(obj, dict) and "tool" in obj:
+                                return obj
+                        except json.JSONDecodeError:
+                            break
+        if depth > 0:
+            try:
+                obj = json.loads(snippet + ("}" * depth))
+                if isinstance(obj, dict) and "tool" in obj:
+                    return obj
+            except json.JSONDecodeError:
+                pass
+
+    # Recover unescaped quotes inside {"tool": "...", "arguments": {"path": "...", "content": "..."}} or {"command": "..."}
+    tool_m = re.search(r'"tool"\s*:\s*"([A-Za-z0-9_.-]+)"', candidate)
+    if not tool_m:
+        return None
+    tool_name = tool_m.group(1)
+
+    path_m = re.search(r'"path"\s*:\s*"([^"\r\n]+)"', candidate)
+    content_m = re.search(r'"content"\s*:\s*"([\s\S]*)"\s*\}\s*\}?\s*$', candidate)
+    if path_m and content_m:
+        raw_content = content_m.group(1)
+        # Decode standard JSON string escapes cleanly even when inner quotes were unescaped
+        decoded_content = (
+            raw_content.replace("\\\\", "\x00BSLASH\x00")
+            .replace('\\"', '"')
+            .replace("\\n", "\n")
+            .replace("\\r", "\r")
+            .replace("\\t", "\t")
+            .replace("\x00BSLASH\x00", "\\")
+        )
+        return {
+            "tool": tool_name,
+            "arguments": {
+                "path": path_m.group(1),
+                "content": decoded_content,
+            },
+        }
+
+    cmd_m = re.search(r'"command"\s*:\s*"([\s\S]*)"\s*(?:,\s*"(?:cwd|timeout)"|\})', candidate)
+    if cmd_m:
+        cmd_val = cmd_m.group(1)
+        # Strip trailing structural closing before optional args if matched greedily
+        cmd_val = re.sub(r'"\s*\}\s*$', "", cmd_val)
+        args: dict[str, Any] = {"command": cmd_val}
+        cwd_m = re.search(r'"cwd"\s*:\s*"([^"]*)"', candidate)
+        if cwd_m:
+            args["cwd"] = cwd_m.group(1)
+        to_m = re.search(r'"timeout"\s*:\s*(\d+)', candidate)
+        if to_m:
+            args["timeout"] = int(to_m.group(1))
+        return {"tool": tool_name, "arguments": args}
+
+    return None
+
+
 def _parse_tool_calls(text: str) -> list[dict]:
     """Extract tool-call objects from an LLM response.
 
@@ -1168,28 +1371,21 @@ def _parse_tool_calls(text: str) -> list[dict]:
             calls.append(obj)
 
     # ------------------------------------------------------------------
-    # Strategy 1: fenced JSON code blocks
+    # Strategy 1: fenced JSON code blocks (including unclosed trailing fences)
     # ------------------------------------------------------------------
-    for m in re.finditer(r'```(?:json)?\s*([\s\S]*?)```', text):
-        raw = m.group(1).strip()
-        try:
-            obj = json.loads(raw)
-            if isinstance(obj, dict) and "tool" in obj:
-                _add(obj)
-        except json.JSONDecodeError:
-            pass
+    for m in re.finditer(r'```(?:json)?\s*([\s\S]*?)(?:```|$)', text):
+        obj = _parse_tool_json_tolerant(m.group(1))
+        if obj is not None:
+            _add(obj)
 
     # ------------------------------------------------------------------
     # Strategy 2: bare JSON objects anywhere in the text
     # ------------------------------------------------------------------
     if not calls:
-        for m in re.finditer(r'\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}', text, re.DOTALL):
-            try:
-                obj = json.loads(m.group())
-                if isinstance(obj, dict) and "tool" in obj and "arguments" in obj:
-                    _add(obj)
-            except json.JSONDecodeError:
-                pass
+        for m in re.finditer(r'\{[\s\S]*\}', text):
+            obj = _parse_tool_json_tolerant(m.group())
+            if obj is not None and "arguments" in obj:
+                _add(obj)
 
     # ------------------------------------------------------------------
     # Strategy 3: XML-style <tool_call> blocks
@@ -1566,6 +1762,37 @@ def _exec_get_file_metadata(args: dict) -> str:
         return f"Error reading metadata: {e}"
 
 
+def _adapt_powershell_command(cmd: str) -> str:
+    """Adapt common POSIX-isms in LLM commands so PowerShell 5.1 runs cleanly on Windows."""
+    adapted = cmd.strip()
+    adapted = re.sub(r"\bpython3\b", "python", adapted)
+    adapted = adapted.replace("2>/dev/null", "2>$null")
+    adapted = re.sub(r"/workspace(?=[\\/\s'\"`]|$)", ".", adapted)
+
+    # Replace unquoted `&&` with PowerShell exit-code checked `;`
+    out: list[str] = []
+    quote: Optional[str] = None
+    i = 0
+    n = len(adapted)
+    while i < n:
+        ch = adapted[i]
+        if ch in ("'", '"') and (i == 0 or adapted[i - 1] != "\\"):
+            quote = None if quote == ch else (ch if quote is None else quote)
+            out.append(ch)
+            i += 1
+            continue
+        if quote is None and adapted.startswith("&&", i):
+            out.append(" ; if ($?) { ")
+            # Close brace at next chain or end by using exit-on-fail pattern instead
+            out.pop()
+            out.append("; if (-not $?) { exit 1 }; ")
+            i += 2
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
 def _exec_terminal(args: dict) -> str:
     """Run a shell command from the workspace with bounded runtime and output."""
     command = args.get("command", "")
@@ -1595,13 +1822,14 @@ def _exec_terminal(args: dict) -> str:
     # Match the host's normal shell on Windows so agents can use commands such
     # as Get-ChildItem, Select-String, and Move-Item consistently.
     if os.name == "nt":
+        ps_command = _adapt_powershell_command(command)
         shell_command: str | list[str] = [
             os.environ.get("HIVE_TERMINAL_SHELL", "powershell.exe"),
             "-NoLogo",
             "-NoProfile",
             "-NonInteractive",
             "-Command",
-            command,
+            ps_command,
         ]
         use_shell = False
     else:
@@ -1868,75 +2096,6 @@ def _exec_gmail(tool: str, args: dict, user_id: Optional[str] = None) -> str:
             return f"Gmail tool '{tool}' needs approval — supported: list/get/labels/send."
     except Exception as exc:
         return f"Gmail request failed: {exc}"
-
-
-def _exec_figma(tool: str, args: dict) -> str:
-    """Execute Figma MCP tools via Figma REST API if FIGMA_API_TOKEN is present."""
-    import httpx as _httpx
-    tools_env = _load_tools_env()
-    token = (
-        tools_env.get("FIGMA_API_TOKEN")
-        or os.environ.get("FIGMA_API_TOKEN")
-        or tools_env.get("FIGMA_PERSONAL_ACCESS_TOKEN")
-        or os.environ.get("FIGMA_PERSONAL_ACCESS_TOKEN")
-    )
-    if not token:
-        return (
-            "Figma API token not configured. Please save FIGMA_API_TOKEN in the "
-            "Swarm Settings > MCP Tokens panel."
-        )
-
-    raw_file_key = str(args.get("file_key") or args.get("key") or args.get("url") or "").strip()
-    if "figma.com/file/" in raw_file_key or "figma.com/design/" in raw_file_key:
-        match = re.search(r"figma\.com/(?:file|design)/([a-zA-Z0-9]+)", raw_file_key)
-        file_key = match.group(1) if match else raw_file_key
-    else:
-        file_key = raw_file_key
-
-    if not file_key:
-        return "Error: 'file_key' or Figma URL is required for Figma MCP operations."
-
-    headers = {"X-Figma-Token": token}
-    try:
-        if tool in ("figma_get_file", "get_file"):
-            depth = args.get("depth", 2)
-            r = _httpx.get(
-                f"https://api.figma.com/v1/files/{file_key}",
-                headers=headers,
-                params={"depth": depth},
-                timeout=25.0,
-            )
-            if r.status_code == 200:
-                data = r.json()
-                name = data.get("name", "Untitled")
-                doc = data.get("document", {})
-                pages = [child.get("name", "") for child in doc.get("children", [])]
-                return (
-                    f"Figma File: '{name}' (Key: {file_key})\n"
-                    f"Pages: {', '.join(pages) if pages else 'None'}\n"
-                    f"Structure:\n{json.dumps(data, indent=2)[:4000]}"
-                )
-            return f"Figma API returned {r.status_code}: {r.text[:400]}"
-        elif tool in ("figma_get_file_nodes", "get_file_nodes"):
-            ids = args.get("ids", [])
-            ids_str = ",".join(ids) if isinstance(ids, list) else str(ids)
-            r = _httpx.get(
-                f"https://api.figma.com/v1/files/{file_key}/nodes",
-                headers=headers,
-                params={"ids": ids_str},
-                timeout=25.0,
-            )
-            return r.text[:5000] if r.status_code == 200 else f"Figma API error ({r.status_code}): {r.text[:300]}"
-        elif tool in ("figma_get_comments", "get_comments"):
-            r = _httpx.get(
-                f"https://api.figma.com/v1/files/{file_key}/comments",
-                headers=headers,
-                timeout=25.0,
-            )
-            return r.text[:5000] if r.status_code == 200 else f"Figma API error ({r.status_code}): {r.text[:300]}"
-        return f"Figma operation '{tool}' executed with key '{file_key}'."
-    except Exception as exc:
-        return f"Figma request failed: {exc}"
 
 
 def _exec_github(tool: str, args: dict, github_user_id: Optional[str] = None) -> str:
@@ -2716,10 +2875,6 @@ def _dispatch_tool(
     if tool.startswith("gmail_") or tool == "send_email":
         return _exec_gmail(tool, args, user_id)
 
-    # Figma tools
-    if tool.startswith("figma_") or tool in ("get_file", "get_file_nodes", "get_comments", "get_image"):
-        return _exec_figma(tool, args)
-
     # GitHub tools (per-user OAuth token + PAT fallback)
     if tool.startswith("github_") or tool in ("get_repo", "search_code", "list_issues", "create_pr", "get_commit"):
         return _exec_github(tool, args, github_user_id)
@@ -2890,7 +3045,6 @@ async def _tool_use_loop(
                         "- set_memory / get_memory / list_memory: Persistent MCP memory store\n"
                         "- read_query / write_query / list_tables: SQLite MCP database\n"
                         "- github_get_repo / github_search_code / github_list_issues: GitHub MCP\n"
-                        "- figma_get_file / figma_get_file_nodes: Figma MCP\n"
                         "- gmail_list_messages / gmail_get_message / send_email: Gmail MCP\n"
                         "- gdrive_search / gdrive_list / gdrive_read / gdrive_create: Google Drive MCP\n"
                         "- gdocs_read / gdocs_create / gdocs_append: Google Docs MCP\n"
@@ -3201,7 +3355,7 @@ def _reconstruct_agent_request(
             model=saved.get("model") or agent.get("model") or "nvidia/nemotron-3.5-lightning-30b-a3b",
             provider=saved.get("provider") or agent.get("provider") or "nvidia",
             api_key=None,
-            max_agents=int(saved.get("max_agents") or agent.get("max_agents") or 3),
+            max_agents=int(saved.get("max_agents") or agent.get("max_agents") or 4),
             human_in_loop=bool(
                 saved["human_in_loop"] if "human_in_loop" in saved else agent.get("human_in_loop", True)
             ),
@@ -3371,7 +3525,7 @@ async def _execute_swarm_graph(
         *,
         task_mode: str = "general",
         run_id: Optional[str] = None,
-        worker: str = "Agent-C",
+        worker: str = "Agent-D",
         node: str = "validate_node",
     ) -> dict:
         a_ref = _agents.get(run_id or agent_id) or {}
@@ -3398,8 +3552,16 @@ async def _execute_swarm_graph(
         "model": request.model,
         "max_agents": request.max_agents,
         "human_in_loop": request.human_in_loop,
+        "approved": True if is_fresh and getattr(request, "_auto_approve_followup", False) else None,
+        "single_result": None,
+        "out_a": None,
+        "out_b": None,
+        "out_c": None,
+        "out_d": None,
+        "final_result": None,
         "retry_count": 0,
         "validation_passed": False,
+        "error": None,
     }
 
     try:
@@ -3482,7 +3644,7 @@ async def _execute_swarm_graph(
         failed_attempts = list(agent.pop("_orpo_failed_attempts", []) or [])
         if gstate.get("rejected_output"):
             failed_attempts.append({
-                "worker": "Agent-C" if request.max_agents >= 3 else "Agent-A",
+                "worker": "Agent-D" if request.max_agents >= 4 else "Agent-A",
                 "rejected": str(gstate.get("rejected_output")),
                 "reward_score": 0.25,
             })
@@ -3612,6 +3774,65 @@ async def list_mcp_servers():
     ]
 
     return {"servers": servers, "tokens": tokens, "env_file": TOOLS_ENV_PATH}
+
+
+@app.post("/api/mcp/pick-directory")
+async def pick_mcp_directory():
+    """Open a native OS folder picker dialog and return the selected absolute path."""
+    import sys
+    import tempfile
+
+    def _open_dialog() -> str:
+        fd, out_file = tempfile.mkstemp(prefix="prism_pick_dir_", suffix=".txt")
+        os.close(fd)
+        script = (
+            "import os, sys, tkinter as tk\n"
+            "from tkinter import filedialog\n"
+            "out_path = sys.argv[1]\n"
+            "root = tk.Tk()\n"
+            "root.withdraw()\n"
+            "root.attributes('-topmost', True)\n"
+            "path = filedialog.askdirectory(title='Select Allowed Directory', mustexist=True)\n"
+            "if path:\n"
+            "    with open(out_path, 'w', encoding='utf-8') as f:\n"
+            "        f.write(path)\n"
+            "os._exit(0)\n"
+        )
+        try:
+            proc = subprocess.run(
+                [sys.executable, "-c", script, out_file],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                timeout=120,
+            )
+            if proc.returncode != 0:
+                err_text = (proc.stderr or b"").decode("utf-8", errors="replace").strip()
+                raise RuntimeError(err_text or "Folder dialog failed")
+            with open(out_file, "r", encoding="utf-8") as f:
+                return f.read().strip()
+        finally:
+            try:
+                os.remove(out_file)
+            except OSError:
+                pass
+
+    try:
+        selected = await asyncio.to_thread(_open_dialog)
+    except subprocess.TimeoutExpired:
+        print("[MCP] pick-directory timed out")
+        return {"path": None, "cancelled": True}
+    except Exception as exc:
+        print(f"[MCP] pick-directory error: {exc}")
+        raise HTTPException(status_code=500, detail=f"Unable to open folder dialog: {exc}")
+
+    if not selected:
+        print("[MCP] pick-directory cancelled")
+        return {"path": None, "cancelled": True}
+
+    normalized = os.path.normpath(selected)
+    print(f"[MCP] pick-directory selected: {normalized}")
+    return {"path": normalized, "cancelled": False}
 
 
 @app.post("/api/mcp/tokens")
@@ -3866,6 +4087,78 @@ async def approve_agent(
     return {"ok": True, "action": action}
 
 
+@app.post("/api/agents/{agent_id}/reply")
+async def reply_to_agent(
+    agent_id: str,
+    body: ReplyAgentRequest,
+    background_tasks: BackgroundTasks,
+):
+    """Send a follow-up suggestion/refinement (with optional files/images) to an existing swarm run in place."""
+    agent = _agents.get(agent_id)
+    if not agent:
+        raise HTTPException(status_code=404, detail="Agent not found")
+
+    if agent.get("status") in ("initialising", "planning", "running"):
+        raise HTTPException(status_code=409, detail="Wait for the active step to finish before replying.")
+
+    msg = (body.message or "").strip()
+    if not msg and not body.attachments:
+        raise HTTPException(status_code=400, detail="Reply message or attachment is required.")
+
+    att_context, image_urls = await asyncio.to_thread(
+        _materialize_reply_attachments,
+        agent_id,
+        body.attachments,
+    )
+    if image_urls:
+        _run_images[agent_id] = image_urls
+        setattr(_call_openai, "_pending_images", image_urls)
+        setattr(_call_nvidia, "_pending_images", image_urls)
+    else:
+        _run_images.pop(agent_id, None)
+        setattr(_call_openai, "_pending_images", None)
+        setattr(_call_nvidia, "_pending_images", None)
+
+    req_obj = _reconstruct_agent_request(
+        agent_id,
+        api_key_override=body.api_key,
+        worker_models_override=body.worker_models or None,
+    )
+
+    prior_result = (agent.get("result") or "").strip()
+    if prior_result:
+        req_obj.chat_history = [
+            *list(req_obj.chat_history or [])[-12:],
+            ChatContextMessage(role="user", content=req_obj.objective[:3000]),
+            ChatContextMessage(role="assistant", content=prior_result[:4000]),
+        ]
+
+    base_objective = str(agent.get("objective") or req_obj.objective)
+    followup_parts = [
+        f"Original goal: {base_objective}",
+        f"Follow-up instructions from the user (apply directly to the existing workspace/work in progress — improve quality and refine instead of starting an unrelated run):\n{msg or 'Please inspect the attached files/images and apply appropriate updates.'}",
+    ]
+    if att_context:
+        followup_parts.append(att_context)
+
+    req_obj.objective = "\n\n".join(followup_parts)
+    req_obj.human_in_loop = False  # Operator just initiated this reply directly
+    setattr(req_obj, "_auto_approve_followup", True)
+
+    agent["status"] = "running"
+    agent["approved"] = True
+    agent["resumable"] = False
+    agent["result"] = None
+    agent["updated_at"] = datetime.utcnow().isoformat()
+    save_run_record(agent)
+
+    att_note = f" + {len(body.attachments)} attachment(s)" if body.attachments else ""
+    _log(agent_id, f"💬 Operator follow-up{att_note}: {msg[:180]}")
+
+    background_tasks.add_task(_run_hive_agent, agent_id, req_obj)
+    return agent
+
+
 @app.post("/api/agents/{agent_id}/resume")
 async def resume_agent(
     agent_id: str,
@@ -4043,7 +4336,7 @@ class OrpoFeedbackRequest(BaseModel):
     chosen: Optional[str] = None
     rejected: Optional[str] = None
     task_mode: Optional[str] = "general"
-    worker: Optional[str] = "Agent-C"
+    worker: Optional[str] = "Agent-D"
     provider: Optional[str] = ""
     model: Optional[str] = ""
 
@@ -4081,7 +4374,7 @@ async def orpo_feedback_endpoint(req: OrpoFeedbackRequest):
             chosen=req.chosen or "",
             rejected=req.rejected or "",
             task_mode=req.task_mode or "general",
-            worker=req.worker or "Agent-C",
+            worker=req.worker or "Agent-D",
             provider=req.provider or "",
             model=req.model or "",
         )

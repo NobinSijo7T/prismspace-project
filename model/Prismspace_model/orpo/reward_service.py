@@ -718,7 +718,7 @@ class ORPORewardService:
         tool_errors: int = 0,
         workspace_checks_passed: Optional[bool] = None,
         run_id: Optional[str] = None,
-        worker: str = "Agent-C",
+        worker: str = "Agent-D",
         node: str = "validate_node",
         pass_threshold: float = 0.45,
         persist: bool = True,
@@ -864,7 +864,7 @@ class ORPORewardService:
         model: str = "",
         reward_score: Optional[float] = None,
         failed_attempts: Optional[list[dict[str, str]]] = None,
-        worker: str = "Agent-C",
+        worker: str = "Agent-D",
     ) -> dict[str, Any]:
         """Record final run outcome as a mistake (if failed) or preference pairs (if recovered/succeeded)."""
         created_pairs = 0
@@ -960,7 +960,7 @@ class ORPORewardService:
         chosen: str = "",
         rejected: str = "",
         task_mode: str = "general",
-        worker: str = "Agent-C",
+        worker: str = "Agent-D",
         provider: str = "",
         model: str = "",
     ) -> dict[str, Any]:

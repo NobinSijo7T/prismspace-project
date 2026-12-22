@@ -18,6 +18,7 @@ import {
   isTerminal,
 } from '@/lib/agent-swarm-client';
 import { cn } from '@/lib/utils';
+import { AgentBotAvatar, getAgentDisplayName } from './AgentBotAvatar';
 
 interface SwarmBrowserWindowProps {
   agent: SwarmAgent;
@@ -57,6 +58,21 @@ const DEFAULT_WORKERS: AgentBrowserCursor[] = [
   },
   {
     id: 'Agent-C',
+    role: 'MCP Manager',
+    color: '#ff9f0a',
+    x: 860,
+    y: 260,
+    action: 'idle',
+    target: 'Standby',
+    url: 'about:blank',
+    title: 'Tab 3',
+    screenshot: null,
+    active: false,
+    click_seq: 0,
+    updated_at: '',
+  },
+  {
+    id: 'Agent-D',
     role: 'Verifier',
     color: '#bf5af2',
     x: 980,
@@ -64,7 +80,7 @@ const DEFAULT_WORKERS: AgentBrowserCursor[] = [
     action: 'idle',
     target: 'Standby',
     url: 'about:blank',
-    title: 'Tab 3',
+    title: 'Tab 4',
     screenshot: null,
     active: false,
     click_seq: 0,
@@ -164,12 +180,13 @@ function AgentCursorOverlay({
             border: '1px solid rgba(255, 255, 255, 0.12)',
           }}
         >
-          <span
-            className="size-1.5 rounded-full"
-            style={{ background: cursor.color }}
+          <AgentBotAvatar
+            agent={cursor.id}
+            size={14}
+            state={cursor.active ? 'working' : 'default'}
           />
           <span className="text-[10.5px] font-medium text-white/95">
-            {cursor.id}
+            {getAgentDisplayName(cursor.id)}
           </span>
           {!compact && cursor.action !== 'idle' && (
             <span className="text-[10px] text-white/55">
@@ -199,7 +216,7 @@ export function SwarmBrowserWindow({ agent, browserState }: SwarmBrowserWindowPr
     setSelectedTab(tabId);
   };
 
-  const maxAgents = Math.min(3, Math.max(1, agent.max_agents || 3));
+  const maxAgents = Math.min(4, Math.max(1, agent.max_agents || 4));
   const running = !isTerminal(agent.status);
 
   const cursors = useMemo<AgentBrowserCursor[]>(() => {
@@ -303,11 +320,12 @@ export function SwarmBrowserWindow({ agent, browserState }: SwarmBrowserWindowPr
                         : 'text-white/55 hover:bg-white/[0.05] hover:text-white/85',
                     )}
                   >
-                    <span
-                      className={cn('size-2 rounded-full flex-shrink-0', cursor.active && 'animate-pulse')}
-                      style={{ background: cursor.color }}
+                    <AgentBotAvatar
+                      agent={cursor.id}
+                      size={18}
+                      state={cursor.active && running ? 'working' : 'default'}
                     />
-                    <span className="truncate text-xs font-medium">{cursor.id}</span>
+                    <span className="truncate text-xs font-medium">{getAgentDisplayName(cursor.id)}</span>
                     <span className="truncate text-[11px] text-white/40">{tabHost || `Tab ${idx + 1}`}</span>
                   </button>
                 );
@@ -391,7 +409,7 @@ export function SwarmBrowserWindow({ agent, browserState }: SwarmBrowserWindowPr
                 <p className="text-[13px] font-medium text-white/80">
                   {selectedTab === 'shared-tab'
                     ? 'Shared browser tab'
-                    : `${activeTabCursor.id} · ${activeTabCursor.role}`}
+                    : `${getAgentDisplayName(activeTabCursor.id)} · ${activeTabCursor.role}`}
                 </p>
                 <p className="mt-1 text-xs text-white/40">
                   {activeTabCursor.active ? 'Navigating…' : 'Standby'}
@@ -413,9 +431,10 @@ export function SwarmBrowserWindow({ agent, browserState }: SwarmBrowserWindowPr
           </div>
         ) : (
           /* Split View Grid */
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
             {cursors.map((cursor: AgentBrowserCursor) => {
               const frame = cursor.screenshot ?? null;
+              const botName = getAgentDisplayName(cursor.id);
               return (
                 <button
                   key={cursor.id}
@@ -425,11 +444,12 @@ export function SwarmBrowserWindow({ agent, browserState }: SwarmBrowserWindowPr
                 >
                   <div className="flex w-full items-center justify-between gap-2 border-b border-white/[0.07] px-3 py-2">
                     <div className="flex min-w-0 items-center gap-2">
-                      <span
-                        className={cn('size-2 rounded-full flex-shrink-0', cursor.active && 'animate-pulse')}
-                        style={{ background: cursor.color }}
+                      <AgentBotAvatar
+                        agent={cursor.id}
+                        size={18}
+                        state={cursor.active && running ? 'working' : 'default'}
                       />
-                      <span className="text-xs font-medium text-white">{cursor.id}</span>
+                      <span className="text-xs font-medium text-white">{botName}</span>
                       <span className="text-[11px] text-white/45">{cursor.role}</span>
                     </div>
                     <span className="truncate font-mono text-[10.5px] text-white/35 max-w-[110px]">
@@ -441,7 +461,7 @@ export function SwarmBrowserWindow({ agent, browserState }: SwarmBrowserWindowPr
                     {frame ? (
                       <img
                         src={frame}
-                        alt={`${cursor.id} browser tab`}
+                        alt={`${botName} browser tab`}
                         className="h-full w-full object-contain"
                       />
                     ) : (
@@ -487,13 +507,14 @@ export function SwarmBrowserWindow({ agent, browserState }: SwarmBrowserWindowPr
                     : 'border-white/[0.07] bg-white/[0.025] hover:bg-white/[0.05]',
                 )}
               >
-                <span
-                  className={cn('size-2 rounded-full flex-shrink-0', cursor.active && 'animate-pulse')}
-                  style={{ background: cursor.color }}
+                <AgentBotAvatar
+                  agent={cursor.id}
+                  size={22}
+                  state={cursor.active && running ? 'working' : 'default'}
                 />
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-1.5">
-                    <span className="text-xs font-medium text-white">{cursor.id}</span>
+                    <span className="text-xs font-medium text-white">{getAgentDisplayName(cursor.id)}</span>
                     <span className="text-[11px] text-white/40">{cursor.role}</span>
                   </div>
                   <p className="truncate text-[11px] text-white/50">

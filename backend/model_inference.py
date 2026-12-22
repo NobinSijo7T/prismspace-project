@@ -441,7 +441,7 @@ def analyze_request(text: str) -> IntelligenceResult:
     intent = (result.intent or "").lower()
     agent = (result.recommended_agent or "").lower()
     complex_intents = {"research", "tool_use", "coding", "planning", "validation"}
-    result.recommended_workers = 3 if intent in complex_intents or agent in {"planning", "research", "coding", "github", "filesystem"} else 1
+    result.recommended_workers = 4 if intent in complex_intents or agent in {"planning", "research", "coding", "github", "filesystem"} else 1
 
     # 3. Provider/Model Routing
     raw_provider, result.provider_confidence = _predict_class("provider", features)
@@ -490,7 +490,7 @@ def get_status() -> dict:
     }
 
 
-def plan_swarm_tasks(objective: str, max_agents: int = 3) -> dict:
+def plan_swarm_tasks(objective: str, max_agents: int = 4) -> dict:
     """
     Use the PrismSpace semantic retrieval model (`model/Prismspace_model/semantic_model`)
     to divide the objective across agents and decide `same_tab` vs `separate_tabs`.
