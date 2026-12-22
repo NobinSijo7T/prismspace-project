@@ -314,8 +314,8 @@ export function AIPrompt({
       className={cn(
         "group relative flex flex-col transition-colors duration-150",
         compact
-          ? "rounded-xl border border-white/[0.08] bg-[#0b0f16] focus-within:border-[#00df81]/45"
-          : "rounded-xl border border-white/[0.08] bg-white/[0.02] focus-within:border-[#00df81]/45",
+          ? "rounded-xl border border-white/[0.08] bg-white/[0.03] focus-within:border-white/[0.2]"
+          : "rounded-2xl border border-white/[0.08] bg-white/[0.025] focus-within:border-white/[0.2]",
         className
       )}
     >
@@ -375,12 +375,9 @@ export function AIPrompt({
           disabled={loading}
           className={cn(
             "w-full flex-1 resize-none bg-transparent outline-none leading-relaxed transition-colors",
-            "text-white placeholder:text-white/35 font-sans",
-            compact ? "text-xs min-h-[38px] max-h-[140px]" : "text-sm min-h-[64px]"
+            "text-white placeholder:text-white/35",
+            compact ? "text-xs min-h-[38px] max-h-[140px]" : "text-[13.5px] min-h-[64px]"
           )}
-          style={{
-            fontFamily: "'Space Grotesk', sans-serif",
-          }}
         />
 
         {/* Attached file chip */}
@@ -400,15 +397,15 @@ export function AIPrompt({
       </div>
 
       {/* ── Integrated Action Toolbar (Bottom) ── */}
-      <div className="flex items-center justify-between gap-2 px-3 py-2 bg-black/40 border-t border-[rgba(255,255,255,0.06)] flex-shrink-0">
+      <div className="flex items-center justify-between gap-2 border-t border-white/[0.07] bg-white/[0.02] px-3 py-2 flex-shrink-0">
         <div className="flex items-center gap-1.5">
           {/* Model Selector Dropdown */}
           {showModelSelector && <DropdownMenu>
             <DropdownMenuTrigger
               type="button"
               className={cn(
-                "flex items-center gap-1.5 rounded-lg border border-[rgba(255,255,255,0.08)] bg-white/[0.03] px-2.5 py-1 text-xs font-mono text-white/80 transition-all cursor-pointer outline-none select-none",
-                "hover:border-[rgba(0,223,129,0.35)] hover:bg-[rgba(0,223,129,0.06)] hover:text-white focus-visible:border-[rgba(0,223,129,0.5)]"
+                "flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-white/[0.04] px-2.5 py-1 text-xs text-white/85 transition-colors cursor-pointer outline-none select-none active:scale-[0.98]",
+                "hover:border-white/[0.16] hover:bg-white/[0.08] hover:text-white focus-visible:border-white/25"
               )}
             >
               <AnimatePresence mode="wait">
@@ -421,12 +418,7 @@ export function AIPrompt({
                   className="flex items-center gap-1.5 pointer-events-none"
                 >
                   {activeModelObj.icon || getModelIcon(activeModelObj.id, activeModelObj.provider)}
-                  <span className="font-semibold">{activeModelObj.name}</span>
-                  {activeModelObj.badge && (
-                    <span className="hidden sm:inline-block rounded px-1.5 py-0.2 text-[9px] bg-white/10 text-white/60">
-                      {activeModelObj.badge}
-                    </span>
-                  )}
+                  <span className="font-medium">{activeModelObj.name}</span>
                   <ChevronDown className="size-3 text-white/40 ml-0.5" />
                 </motion.div>
               </AnimatePresence>
@@ -437,17 +429,13 @@ export function AIPrompt({
               side="top"
               sideOffset={8}
               className={cn(
-                "z-[9999] min-w-[20rem] max-w-[24rem] p-0 rounded-2xl border border-[rgba(255,255,255,0.12)]",
-                "bg-[#090c12]/98 shadow-2xl backdrop-blur-2xl text-white font-mono text-xs flex flex-col overflow-hidden"
+                "z-[9999] min-w-[20rem] max-w-[24rem] p-0 rounded-2xl border border-white/[0.12]",
+                "bg-[#161920]/95 shadow-2xl backdrop-blur-2xl text-white text-xs flex flex-col overflow-hidden"
               )}
             >
               {/* Header */}
-              <div className="flex items-center justify-between px-3 py-2 border-b border-white/[0.08] bg-black/40">
-                <div className="flex items-center gap-1.5">
-                  <span className="size-2 rounded-full bg-[#00df81] animate-pulse" />
-                  <span className="text-[10px] uppercase tracking-wider text-white/90 font-bold">Model Routing</span>
-                  <span className="rounded bg-white/[0.06] px-1.5 py-0.5 text-[9px] text-white/50">{filteredNormalizedModels.length}/{normalizedModels.length}</span>
-                </div>
+              <div className="flex items-center justify-between px-3 py-2.5 border-b border-white/[0.08]">
+                <span className="text-xs font-semibold text-white/90">Models</span>
                 {onOpenByok && (
                   <button
                     type="button"
@@ -456,10 +444,10 @@ export function AIPrompt({
                       e.stopPropagation();
                       onOpenByok();
                     }}
-                    className="inline-flex items-center gap-1 rounded-md border border-[#00df81]/25 bg-[#00df81]/10 px-2 py-0.5 text-[10px] font-medium text-[#00df81] hover:bg-[#00df81]/20 transition-all cursor-pointer"
+                    className="inline-flex items-center gap-1 rounded-lg bg-white/[0.06] px-2 py-1 text-[11px] font-medium text-white/80 hover:bg-white/[0.12] hover:text-white transition-colors cursor-pointer"
                   >
-                    <KeyRound className="size-2.5" />
-                    BYOK Keys
+                    <KeyRound className="size-3 text-[#30d158]" />
+                    API Keys
                   </button>
                 )}
               </div>
@@ -699,8 +687,8 @@ export function AIPrompt({
           )}
 
           {/* Key shortcut hint */}
-          <span className="hidden sm:inline-block font-mono text-[10px] text-white/30 ml-1">
-            ↵ to run
+          <span className="hidden sm:inline-block text-[11px] text-white/30 ml-1">
+            Return to run
           </span>
         </div>
 
@@ -712,9 +700,9 @@ export function AIPrompt({
               onClick={handleSubmit}
               disabled={!value.trim() || loading || disabled || submitDisabled}
               className={cn(
-                "inline-flex size-7 items-center justify-center rounded-lg font-bold transition-all",
-                "bg-[#00df81] text-[#06190e] shadow-[0_0_12px_rgba(0,223,129,0.3)] hover:shadow-[0_0_18px_rgba(0,223,129,0.5)] hover:scale-105 active:scale-95",
-                "disabled:opacity-25 disabled:pointer-events-none disabled:shadow-none"
+                "inline-flex size-7 items-center justify-center rounded-lg font-semibold transition-all cursor-pointer",
+                "bg-[#30d158] text-black hover:opacity-90 active:scale-95",
+                "disabled:opacity-25 disabled:pointer-events-none"
               )}
             >
               {loading ? (
@@ -729,8 +717,8 @@ export function AIPrompt({
               onClick={handleSubmit}
               disabled={!value.trim() || loading || disabled || submitDisabled}
               className={cn(
-                "inline-flex h-8 items-center justify-center gap-1.5 rounded-lg px-3.5 text-xs font-semibold transition-opacity cursor-pointer",
-                "bg-[#00df81] text-[#06190e] hover:opacity-90 active:scale-[0.98]",
+                "inline-flex h-8 items-center justify-center gap-1.5 rounded-lg px-3.5 text-xs font-semibold transition-all cursor-pointer",
+                "bg-[#30d158] text-black hover:opacity-90 active:scale-[0.98]",
                 "disabled:opacity-35 disabled:pointer-events-none"
               )}
             >

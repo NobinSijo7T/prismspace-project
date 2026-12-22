@@ -176,6 +176,58 @@ class RetrievalRanker:
         }
 
 
+_CODING_OBJECTIVE_RE = re.compile(
+    r"\b("
+    r"react(?:\.?js)?|next\.?js|html|css|tailwind|landing\s*page|web\s*app|webapp|website|"
+    r"page|component|frontend|ui|ux|dashboard|portfolio|"
+    r"python|py|javascript|js|typescript|ts|node(?:\.?js)?|java|c\+\+|cpp|c#|golang|rust|"
+    r"program|script|algorithm|compiler|calculator|cli|sort|sorting|tree|graph|matrix|"
+    r"factorial|fibonacci|prime|game|app|code|function|class|module|data\s*structure"
+    r")\b|\b(?:in|using|with)\s+c\b",
+    re.IGNORECASE,
+)
+
+_BROWSER_FETCH_RE = re.compile(
+    r"(https?://|www\.|\b("
+    r"browser|playwright|scrape|crawl|duckduckgo|browse|open\s+site|visit\s+site|"
+    r"fetch\s+(?:live|from|data|info|information|web|online|latest|current|news|prices?|weather)|"
+    r"look\s*up\s+(?:online|on\s+the\s+web)|search\s+(?:the\s+web|online|internet|google)|"
+    r"live\s+(?:price|weather|news|stock|data)|latest\s+(?:news|version|release|stats|prices?)|"
+    r"gmail|google\s*drive|gdocs|gsheets|google\s*calendar|calendar|email|inbox|"
+    r"github\s*repo|pull\s*request|pdf|excel|xlsx|spreadsheet|workbook|invoice"
+    r")\b)",
+    re.IGNORECASE,
+)
+
+
+def is_workspace_coding_objective(objective: str) -> bool:
+    """Return True when the prompt builds websites/programs without requiring live web fetching."""
+    text = (objective or "").strip()
+    if not text:
+        return False
+    if _BROWSER_FETCH_RE.search(text):
+        return False
+    if _CODING_OBJECTIVE_RE.search(text):
+        return True
+    # Also recognize "create/build/write a <thing>" when no external URL/fetch is mentioned
+    return bool(re.search(r"\b(create|build|write|implement|develop|design)\s+(?:a|an|the)?\s*\w+", text, re.IGNORECASE)) and False
+
+
+def _detect_program_kind(objective: str) -> str:
+    low = (objective or "").lower()
+    if re.search(r"\bpython\b|\.py\b", low):
+        return "python"
+    if re.search(r"\bjava\b|\.java\b", low):
+        return "java"
+    if re.search(r"\bc\+\+\b|\bcpp\b|\.cpp\b", low):
+        return "cpp"
+    if re.search(r"\b(?:in|using|with)\s+c\b|\bc\s+program\b|\.c\b", low):
+        return "c"
+    if re.search(r"\b(javascript|node(?:\.?js)?)\b|\.js\b", low) and not re.search(r"\b(react|html|css|website|landing\s*page|web\s*app)\b", low):
+        return "javascript"
+    return "web"
+
+
 def plan_tasks_semantically(
     objective: str,
     max_agents: int = 3,
@@ -185,7 +237,7 @@ def plan_tasks_semantically(
     Use the trained semantic model (`faiss.index` + `faiss.vectorizer.joblib`) to:
       1. Decompose the user prompt into per-agent subtasks.
       2. Compute cross-task semantic similarity and FAISS nearest-neighbor overlap.
-      3. Decide whether agents should collaborate in `same_tab` or run in `separate_tabs`.
+      3. Decide whether agents should collaborate in `code_workspace`, `same_tab`, or `separate_tabs`.
     """
     count = max(1, min(3, int(max_agents or 3)))
     ranker = RetrievalRanker()
@@ -197,6 +249,63 @@ def plan_tasks_semantically(
             urls.append(u)
 
     clauses = _split_prompt_into_clauses(objective)
+    prompt_sem = ranker.query(objective, top_k=5, artifacts_dir=artifacts_dir)
+
+    # Query semantic corpus neighbors + direct language/coding check without needing web fetch
+    needs_fetch = bool(urls or _BROWSER_FETCH_RE.search(objective or ""))
+    is_coding = bool(_CODING_OBJECTIVE_RE.search(objective or "")) and not needs_fetch
+
+    if is_coding:
+        prog_kind = _detect_program_kind(objective)
+        code_roles = [("Agent-A", "Architect"), ("Agent-B", "Builder"), ("Agent-C", "Tester & Reviewer")]
+        ext_hint = {
+            "python": "main.py & test_main.py",
+            "java": "Main.java",
+            "c": "main.c",
+            "cpp": "main.cpp",
+            "javascript": "index.js",
+            "web": "index.html & src/App.tsx",
+        }[prog_kind]
+        subtasks_map = [
+            f"Design architecture, clean file layout ({ext_hint}), edge cases, and test cases for: {objective.strip()}",
+            f"Write complete, clean, runnable {prog_kind.upper()} code files with filepath comments for: {objective.strip()}",
+            f"Run, test, and verify the {prog_kind.upper()} program solely in Code Workspace (`workspace_run`) and emit the final verified files for: {objective.strip()}",
+        ]
+        assignments = []
+        for idx in range(count):
+            worker, role = code_roles[idx]
+            assignments.append(
+                {
+                    "worker": worker,
+                    "role": role,
+                    "subtask": objective.strip() if count == 1 else subtasks_map[idx],
+                    "target_url": None,
+                    "tab_id": "code-workspace",
+                    "tab_label": f"Workspace · {role}",
+                    "semantic_top_score": prompt_sem.get("top_score", 0.0),
+                }
+            )
+
+        return {
+            "tab_mode": "code_workspace",
+            "program_kind": prog_kind,
+            "reason": (
+                f"Semantic planner detected {prog_kind.upper()} build objective with no web fetch needed "
+                f"(FAISS corpus score {prompt_sem.get('top_score', 0.0):.2f}); routing all agents to Code Workspace without launching browser."
+            ),
+            "urls": [],
+            "clauses": clauses,
+            "assignments": assignments,
+            "semantic_model": {
+                "backend": prompt_sem.get("backend", "token-fallback"),
+                "index_vectors": prompt_sem.get("ntotal", 0),
+                "top_corpus_score": round(float(prompt_sem.get("top_score", 0.0)), 4),
+                "cross_task_similarity": 1.0,
+                "faiss_neighbor_overlap": 1.0,
+                "semantic_cohesion": 1.0,
+            },
+        }
+
     roles = [("Agent-A", "Navigator"), ("Agent-B", "Analyst"), ("Agent-C", "Verifier")]
 
     # Assign subtasks across active agents

@@ -14,12 +14,15 @@
 
 import { useState, useEffect, useRef, useCallback, useMemo, type ReactNode } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
+import { BorderBeam } from 'border-beam';
+import { AgentSwarmIcon } from '@/components/tools/ToolIcons';
 import { useLiveQuery } from 'dexie-react-hooks';
 import {
   Activity,
   AlertCircle,
   ArrowRight,
   ArrowUpRight,
+  BookOpen,
   Bot,
   Check,
   CheckCircle2,
@@ -31,6 +34,7 @@ import {
   ExternalLink,
   Eye,
   EyeOff,
+  FileText,
   GitBranch,
   Globe,
   History,
@@ -51,6 +55,7 @@ import {
   Sparkles,
   TerminalSquare,
   Trash2,
+  Upload,
   X,
 } from 'lucide-react';
 import { StatefulButton } from '@/components/ui/stateful-button';
@@ -187,7 +192,7 @@ function MarkdownRenderer({ content }: { content: string }) {
       const qLines: string[] = [];
       while (i < lines.length && lines[i].startsWith('> ')) { qLines.push(lines[i].slice(2)); i++; }
       elements.push(
-        <blockquote key={`bq-${i}`} style={{ borderLeft: '3px solid rgba(0,223,129,0.4)', paddingLeft: '12px', margin: '8px 0', color: 'rgba(255,255,255,0.6)', fontSize: '0.82rem', fontStyle: 'italic' }}>
+        <blockquote key={`bq-${i}`} className="my-2 border-l-2 border-white/20 pl-3 text-[13px] italic text-white/65">
           {qLines.map((ql, qi) => <span key={qi}>{inlineMarkdown(ql)}<br /></span>)}
         </blockquote>
       );
@@ -285,7 +290,7 @@ function inlineMarkdown(text: string): ReactNode {
     if (part.startsWith('*') && part.endsWith('*'))
       return <em key={idx} style={{ color: 'rgba(255,255,255,0.8)' }}>{part.slice(1, -1)}</em>;
     if (part.startsWith('`') && part.endsWith('`'))
-      return <code key={idx} style={{ background: 'rgba(0,223,129,0.1)', color: '#00df81', padding: '1px 5px', borderRadius: '4px', fontSize: '0.78rem', fontFamily: "'JetBrains Mono', monospace" }}>{part.slice(1, -1)}</code>;
+      return <code key={idx} className="rounded bg-white/[0.08] px-1.5 py-0.5 font-mono text-[0.78rem] text-white/90">{part.slice(1, -1)}</code>;
     const linkMatch = part.match(/^\[([^\]]+)\]\((https?:\/\/[^)]+)\)$/);
     if (linkMatch) {
       return (
@@ -306,17 +311,23 @@ function inlineMarkdown(text: string): ReactNode {
 
 import {
   SwarmAgent,
+  SwarmSkill,
   CreateAgentPayload,
   ModelProvider,
   createAgent,
   analyzeSwarmIntelligence,
   listAgents,
+  listSwarmSkills,
+  uploadCustomSkill,
+  deleteCustomSkill,
   approveAgent,
   resumeAgent,
   listAgentCheckpoints,
   streamAgentLogs,
   checkSwarmHealth,
   getAgentBrowserState,
+  getAgentWorkspaceState,
+  saveAgentWorkspaceFile,
   listMcpServers,
   saveMcpToken,
   removeMcpToken,
@@ -331,6 +342,7 @@ import {
   STATUS_LABELS,
   isTerminal,
   type AgentBrowserState,
+  type AgentWorkspaceState,
   type McpServerStatus,
   type McpTokenStatus,
   type SwarmCheckpoint,
@@ -350,7 +362,12 @@ interface AgentSwarmProps {
 }
 
 const MODELS: Record<ModelProvider, string[]> = {
-  nvidia: ['nvidia/nemotron-3.5-lightning-30b-a3b', 'meta/llama-3.3-70b-instruct'],
+  nvidia: [
+    'nvidia/nemotron-3.5-lightning-30b-a3b',
+    'nvidia/nemotron-3.5-super-vl-120b-a12b',
+    'nvidia/nemotron-3.5-bolt-e4b',
+    'qwen/qwen4-35b-a3b',
+  ],
   groq: ['openai/gpt-oss-120b', 'openai/gpt-oss-20b', 'qwen/qwen3.8-27b'],
   openai: ['gpt-4o', 'gpt-4o-mini', 'o1-preview', 'o3-mini'],
   anthropic: ['claude-3-7-sonnet-latest', 'claude-3-5-sonnet-latest', 'claude-3-5-haiku-latest'],
@@ -492,12 +509,11 @@ function TransferProgress({ status, onCancel }: { status: TransferStatus | null;
 }
 
 // ── View types ──────────────────────────────────────────────────────────────
-type SwarmView = 'launch' | 'workspace' | 'runs' | 'settings';
-type InspectorTab = 'dag' | 'browser' | 'logs' | 'checkpoints' | 'output';
+type SwarmView = 'launch' | 'runs' | 'settings';
+type InspectorTab = 'dag' | 'browser' | 'workspace' | 'logs' | 'checkpoints' | 'output';
 
 const VIEW_TABS: { id: SwarmView; label: string; icon: typeof Send }[] = [
   { id: 'launch', label: 'Mission', icon: Send },
-  { id: 'workspace', label: 'Workspace', icon: Code2 },
   { id: 'runs', label: 'Runs', icon: Radio },
   { id: 'settings', label: 'Settings', icon: Settings },
 ];
@@ -555,6 +571,93 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
   const [storedKeys, setStoredKeys] = useState<Record<string, string>>({});
   const [chatSearchQuery, setChatSearchQuery] = useState('');
   const [launchRightTab, setLaunchRightTab] = useState<'history' | 'byok' | 'config'>('history');
+
+  // Agent Skills (progressive disclosure + custom SKILL.md upload)
+  const [swarmSkills, setSwarmSkills] = useState<SwarmSkill[]>([]);
+  const [selectedSkills, setSelectedSkills] = useState<string[]>([]);
+  const [showSkillsModal, setShowSkillsModal] = useState(false);
+  const [skillsLoading, setSkillsLoading] = useState(false);
+  const [uploadingSkill, setUploadingSkill] = useState(false);
+  const [deletingSkillId, setDeletingSkillId] = useState<string | null>(null);
+  const [expandedSkillPreviewId, setExpandedSkillPreviewId] = useState<string | null>(null);
+  const skillFileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const refreshSkills = useCallback(async () => {
+    setSkillsLoading(true);
+    try {
+      const list = await listSwarmSkills();
+      setSwarmSkills(list);
+    } catch {
+      // backend offline
+    } finally {
+      setSkillsLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (backendOnline !== false) {
+      refreshSkills();
+    }
+  }, [backendOnline, refreshSkills]);
+
+  const toggleSkillSelection = useCallback((skillId: string) => {
+    setSelectedSkills((prev) =>
+      prev.includes(skillId) ? prev.filter((id) => id !== skillId) : [...prev, skillId],
+    );
+  }, []);
+
+  const handleSkillFileUpload = useCallback(
+    async (files: FileList | null) => {
+      if (!files || files.length === 0) return;
+      setUploadingSkill(true);
+      try {
+        let lastSkills: SwarmSkill[] | null = null;
+        const addedIds: string[] = [];
+        for (const file of Array.from(files)) {
+          const content = await file.text();
+          if (!content.trim()) {
+            toast.error(`Skipped empty file "${file.name}"`);
+            continue;
+          }
+          const res = await uploadCustomSkill({
+            filename: file.name,
+            content,
+          });
+          lastSkills = res.skills;
+          addedIds.push(res.skill.id);
+          toast.success(`Added skill "${res.skill.name}"`);
+        }
+        if (lastSkills) {
+          setSwarmSkills(lastSkills);
+        }
+        if (addedIds.length > 0) {
+          setSelectedSkills((prev) => Array.from(new Set([...prev, ...addedIds])));
+        }
+      } catch (err) {
+        toast.error(err instanceof Error ? err.message : 'Failed to upload skill');
+      } finally {
+        setUploadingSkill(false);
+        if (skillFileInputRef.current) {
+          skillFileInputRef.current.value = '';
+        }
+      }
+    },
+    [],
+  );
+
+  const handleDeleteCustomSkill = useCallback(async (skillId: string) => {
+    setDeletingSkillId(skillId);
+    try {
+      const updated = await deleteCustomSkill(skillId);
+      setSwarmSkills(updated);
+      setSelectedSkills((prev) => prev.filter((id) => id !== skillId));
+      toast.success('Custom skill removed');
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Failed to remove skill');
+    } finally {
+      setDeletingSkillId(null);
+    }
+  }, []);
 
   useEffect(() => {
     setStoredKeys(getAllStoredApiKeys());
@@ -691,7 +794,12 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
       if (customEvent.detail?.model) {
         handleModelChange(customEvent.detail.model, customEvent.detail.provider);
       }
-      setActiveView(isCodePrompt ? 'workspace' : 'launch');
+      if (isCodePrompt) {
+        setActiveView('runs');
+        setInspectorTab('workspace');
+      } else {
+        setActiveView('launch');
+      }
     };
 
     const handleModelUpdatedFromExternal = (e: Event) => {
@@ -798,6 +906,7 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
   const [activeView, setActiveView] = useState<SwarmView>('launch');
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>('dag');
   const [browserState, setBrowserState] = useState<AgentBrowserState | null>(null);
+  const [workspaceState, setWorkspaceState] = useState<AgentWorkspaceState | null>(null);
   const [checkpoints, setCheckpoints] = useState<SwarmCheckpoint[]>([]);
   const [loadingCheckpoints, setLoadingCheckpoints] = useState(false);
   const [resumingId, setResumingId] = useState<string | null>(null);
@@ -1174,6 +1283,7 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
           content: message.content,
         })),
         worker_models: launchWorkerModels,
+        selected_skills: selectedSkills.length > 0 ? selectedSkills : undefined,
       };
       const agent = await createAgent(payload);
       await db.agent_chat_messages.add({
@@ -1369,7 +1479,17 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
     syncCompletedMessages().catch(console.error);
   }, [agents, backendOnline, allChatMessages]);
 
-  // Auto-switch the inspector from Pipeline to Output when a run finishes
+  const autoSwitchedWorkspaceRef = useRef<string | null>(null);
+
+  const isCodeModeForRun = useCallback((agent: SwarmAgent): boolean => {
+    if (agent.semantic_plan?.tab_mode === 'code_workspace') return true;
+    const obj = agent.objective || '';
+    const looksCoding = /\b(react(?:\.?js)?|next\.?js|html|css|landing\s*page|website|web\s*app|portfolio|python|java|c\+\+|cpp|javascript|typescript|program|script|algorithm|bug|debug|fix\s+code|build\s+a\s+(?:site|page|app|game|tool))\b/i.test(obj);
+    const needsBrowser = /(https?:\/\/|www\.|\b(browser|playwright|scrape|crawl|fetch|search\s+the\s+web|google\s+drive|gmail|github\s+repo)\b)/i.test(obj);
+    return looksCoding && !needsBrowser;
+  }, []);
+
+  // Auto-switch the inspector from Pipeline to Output/Workspace when a run finishes
   useEffect(() => {
     const prev = prevSelectedStatusRef.current;
     if (!selectedAgent) {
@@ -1384,24 +1504,36 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
 
       if (isTerminal(selectedAgent.status) && selectedAgent.result && (switchedAgent || justFinished)) {
         const extracted = extractWorkspaceFilesFromMarkdown(selectedAgent.result);
-        if (extracted.length > 0 && !syncedRunIdsRef.current.has(selectedAgent.id)) {
-          syncedRunIdsRef.current.add(selectedAgent.id);
-          setWorkspaceFiles(extracted);
-          setWorkspaceSyncKey((k) => k + 1);
-          if (justFinished && launchedFromWorkspaceRef.current) {
-            launchedFromWorkspaceRef.current = false;
-            setActiveView('workspace');
-            toast.success('Generated code loaded into Code Workspace');
+        if (extracted.length > 0) {
+          if (switchedAgent || !syncedRunIdsRef.current.has(selectedAgent.id)) {
+            syncedRunIdsRef.current.add(selectedAgent.id);
+            setWorkspaceFiles(extracted);
+            setWorkspaceSyncKey((k) => k + 1);
+            if (justFinished && launchedFromWorkspaceRef.current) {
+              launchedFromWorkspaceRef.current = false;
+              setInspectorTab('workspace');
+              toast.success('Generated code loaded into Code Workspace');
+              prevSelectedStatusRef.current = { id: selectedAgent.id, status: selectedAgent.status };
+              return;
+            }
+          }
+          if (selectedAgent.semantic_plan?.tab_mode === 'code_workspace' || isCodeModeForRun(selectedAgent)) {
+            setInspectorTab('workspace');
             prevSelectedStatusRef.current = { id: selectedAgent.id, status: selectedAgent.status };
             return;
           }
         }
-        setInspectorTab('output');
+        setInspectorTab(
+          selectedAgent.semantic_plan?.tab_mode === 'code_workspace' || isCodeModeForRun(selectedAgent)
+            ? 'workspace'
+            : 'output',
+        );
       } else if (switchedAgent && !isTerminal(selectedAgent.status)) {
-        const looksBrowserTask =
-          /(https?:\/\/|www\.|\b(browser|playwright|navigate|scrape|crawl|search)\b)/i.test(selectedAgent.objective) &&
-          !/\b(react|landing\s*page|html|css|component|frontend|website)\b/i.test(selectedAgent.objective);
-        setInspectorTab(looksBrowserTask ? 'browser' : 'dag');
+        const isCodeMode = isCodeModeForRun(selectedAgent);
+        if (isCodeMode) {
+          setWorkspaceFiles(null);
+        }
+        setInspectorTab(isCodeMode ? 'workspace' : 'dag');
       }
 
       prevSelectedStatusRef.current = { id: selectedAgent.id, status: selectedAgent.status };
@@ -1409,9 +1541,52 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedAgent]);
 
-  // Poll live browser viewport & 3-agent cursors for the selected run
+  // Poll live isolated coding workspace state ONLY for coding runs
   useEffect(() => {
-    if (!selectedId) {
+    if (!selectedId || !selectedAgent) {
+      setWorkspaceState(null);
+      return;
+    }
+    const isCodeMode = isCodeModeForRun(selectedAgent);
+    if (!isCodeMode) {
+      setWorkspaceState(null);
+      return;
+    }
+
+    let cancelled = false;
+    const isActiveRun = !isTerminal(selectedAgent.status);
+
+    const fetchWorkspace = async () => {
+      try {
+        const state = await getAgentWorkspaceState(selectedId);
+        if (cancelled) return;
+        setWorkspaceState(state);
+        if (state.enabled && isActiveRun && autoSwitchedWorkspaceRef.current !== selectedId) {
+          autoSwitchedWorkspaceRef.current = selectedId;
+          setInspectorTab('workspace');
+        }
+      } catch {
+        // ignore transient polling errors
+      }
+    };
+
+    fetchWorkspace();
+    if (!isActiveRun) {
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    const timer = setInterval(fetchWorkspace, 1000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [selectedId, selectedAgent?.status, selectedAgent?.objective, selectedAgent?.semantic_plan?.tab_mode]);
+
+  // Poll live browser viewport & 3-agent cursors for non-coding runs only
+  useEffect(() => {
+    if (!selectedId || (selectedAgent && isCodeModeForRun(selectedAgent))) {
       setBrowserState(null);
       return;
     }
@@ -1490,35 +1665,31 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
   // ── Shared styles ─────────────────────────────────────────────────────────
   const labelStyle: React.CSSProperties = {
     display: 'block',
-    marginBottom: '8px',
-    fontSize: '11px',
-    fontWeight: 800,
-    letterSpacing: '0.08em',
-    textTransform: 'uppercase',
-    color: 'var(--prism-muted)',
-    fontFamily: "'JetBrains Mono', monospace",
+    marginBottom: '6px',
+    fontSize: '12px',
+    fontWeight: 500,
+    color: 'rgba(255, 255, 255, 0.65)',
   };
 
   const inputStyle: React.CSSProperties = {
     width: '100%',
-    borderRadius: 'var(--prism-radius-lg)',
-    border: '1px solid var(--prism-border-card)',
-    background: 'var(--prism-board)',
-    padding: '10px 12px',
+    borderRadius: '10px',
+    border: '1px solid rgba(255, 255, 255, 0.1)',
+    background: 'rgba(255, 255, 255, 0.04)',
+    padding: '9px 12px',
     fontSize: '0.8125rem',
     color: '#fff',
     outline: 'none',
-    transition: 'border-color 0.2s',
-    fontFamily: "'JetBrains Mono', monospace",
+    transition: 'border-color 0.15s',
   };
 
   // ── Render ────────────────────────────────────────────────────────────────
   return (
     <div
-      className="flex h-full min-h-0 flex-col overflow-hidden"
+      className="flex h-full min-h-0 w-full max-w-full flex-col overflow-hidden"
       style={{
-        fontFamily: "'Space Grotesk', sans-serif",
-        background: 'var(--prism-board)',
+        fontFamily: '-apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", system-ui, sans-serif',
+        background: 'transparent',
         color: '#fff',
       }}
     >
@@ -1526,58 +1697,54 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
         position="bottom-center"
         toastOptions={{
           style: {
-            background: 'var(--prism-board)',
+            background: 'rgba(28, 31, 38, 0.94)',
+            backdropFilter: 'blur(20px)',
             color: 'white',
-            border: '1px solid var(--prism-border-card)',
-            borderRadius: 'var(--prism-radius-lg)',
+            border: '1px solid rgba(255,255,255,0.12)',
+            borderRadius: '12px',
+            fontSize: '13px',
           },
         }}
       />
 
-      {/* ── Header with Integrated Tab Bar ─────────────────────────────── */}
-      <header className="relative flex flex-shrink-0 items-center justify-between border-b border-white/[0.07] bg-[#090c12] px-5 py-2.5">
-        {/* Left: Workspace Label & Engine Status */}
-        <div className="flex min-w-0 items-center gap-2.5">
-          <span
-            className={cn(
-              'size-2 rounded-full',
-              backendOnline === false ? 'bg-rose-400' : 'bg-[#00df81]'
-            )}
-            title={backendOnline === false ? 'Backend offline' : 'Engine ready'}
-          />
-          <span className="text-[13px] font-semibold tracking-tight text-slate-100">
+      {/* ── Header with Integrated Segmented Control ────────────────────── */}
+      <header className="relative flex flex-shrink-0 items-center justify-between border-b border-white/[0.08] bg-white/[0.02] px-5 py-2.5 backdrop-blur-xl">
+        {/* Left: Agent Swarm Logo & Title */}
+        <div className="flex min-w-0 items-center gap-2">
+          <AgentSwarmIcon size={20} className="flex-shrink-0" />
+          <span className="text-[13.5px] font-semibold tracking-[-0.015em] text-white/95">
             Agent Swarm
           </span>
         </div>
 
-        {/* Center: Tabs Switcher */}
-        <div className="flex gap-1 rounded-lg border border-white/[0.07] bg-white/[0.03] p-1">
+        {/* Center: macOS Segmented Control */}
+        <div className="flex gap-0.5 rounded-xl border border-white/[0.08] bg-white/[0.04] p-0.5">
           {VIEW_TABS.map((tab) => {
             const Icon = tab.icon;
             const isActive = activeView === tab.id;
-            const count = tab.id === 'runs' ? agents.length : tab.id === 'settings' ? mcpTokens.length : undefined;
+            const count = tab.id === 'runs' ? agents.length : undefined;
             return (
               <button
                 key={tab.id}
                 type="button"
                 onClick={() => setActiveView(tab.id)}
                 className={cn(
-                  'relative flex h-7 min-w-[88px] items-center justify-center gap-1.5 rounded-md px-3 text-xs font-medium transition-colors duration-150 cursor-pointer',
-                  isActive ? 'text-white' : 'text-slate-400 hover:text-slate-200'
+                  'relative flex h-7 min-w-[84px] items-center justify-center gap-1.5 rounded-[10px] px-3 text-xs font-medium transition-colors duration-150 cursor-pointer active:scale-[0.97]',
+                  isActive ? 'text-white' : 'text-white/50 hover:text-white/85'
                 )}
               >
                 {isActive && (
                   <motion.div
                     layoutId="swarm-tab-pill"
-                    className="absolute inset-0 rounded-md bg-white/[0.1]"
-                    transition={{ type: 'spring', stiffness: 500, damping: 35 }}
+                    className="absolute inset-0 rounded-[10px] bg-white/[0.12] shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]"
+                    transition={{ type: 'spring', stiffness: 460, damping: 36 }}
                   />
                 )}
                 <span className="relative z-10 flex items-center gap-1.5">
-                  <Icon className={cn('size-3.5', isActive ? 'text-[#00df81]' : '')} />
+                  <Icon className={cn('size-3.5', isActive ? 'text-[#30d158]' : '')} />
                   {tab.label}
                   {count !== undefined && count > 0 && (
-                    <span className="rounded-full bg-white/[0.08] px-1.5 py-0.2 font-mono text-[10px] text-slate-300">
+                    <span className="tabular-nums text-[11px] text-white/45">
                       {count}
                     </span>
                   )}
@@ -1592,28 +1759,31 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
           <button
             type="button"
             onClick={() => createNewChat()}
-            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/[0.09] bg-white/[0.04] px-2.5 text-xs font-medium text-slate-200 transition-colors hover:bg-white/[0.08] active:scale-[0.98] cursor-pointer"
+            className="inline-flex h-7 items-center gap-1.5 rounded-lg border border-white/[0.08] bg-white/[0.04] px-2.5 text-xs font-medium text-white/85 transition-all hover:bg-white/[0.08] active:scale-[0.97] cursor-pointer"
           >
-            <Plus className="size-3.5 text-[#00df81]" />
+            <Plus className="size-3.5 text-[#30d158]" />
             New Chat
           </button>
           <button
             type="button"
-            onClick={() => setActiveView('workspace')}
-            className="hidden h-8 items-center gap-1.5 rounded-lg border border-[#00df81]/25 bg-[#00df81]/10 px-2.5 text-xs font-medium text-[#7af5b9] transition-colors hover:bg-[#00df81]/20 sm:inline-flex"
+            onClick={() => {
+              setActiveView('runs');
+              setInspectorTab('workspace');
+            }}
+            className="hidden h-7 items-center gap-1.5 rounded-lg bg-[#30d158]/15 px-2.5 text-xs font-medium text-[#30d158] transition-all hover:bg-[#30d158]/25 active:scale-[0.97] sm:inline-flex cursor-pointer"
             title="Open code workspace"
           >
             <Code2 className="size-3.5" />
-            Code
+            Workspace
           </button>
           <button
             type="button"
             onClick={onClose}
             aria-label="Close Agent Swarm"
             title="Close Agent Swarm"
-            className="grid size-8 place-items-center rounded-lg border border-white/[0.07] bg-white/[0.03] text-slate-400 transition-colors hover:bg-white/[0.08] hover:text-white active:scale-95 cursor-pointer"
+            className="grid size-7 place-items-center rounded-lg border border-white/[0.08] bg-white/[0.04] text-white/50 transition-all hover:bg-white/[0.09] hover:text-white active:scale-95 cursor-pointer"
           >
-            <X className="size-4" />
+            <X className="size-3.5" />
           </button>
         </div>
       </header>
@@ -1727,46 +1897,80 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
                     )}
                   </section>
 
-                  <AIPrompt
-                    value={objective}
-                    onChange={setObjective}
-                    onSubmit={(val, selectedModelId, modelProvider) => {
-                      const targetModel = selectedModelId || workerModels[0] || model;
-                      const targetProvider = (modelProvider as ModelProvider) || getProviderForModel(targetModel);
-                      handleModelChange(targetModel, targetProvider);
-                      handleLaunch(undefined, val, targetModel, targetProvider);
-                    }}
-                    models={availablePromptModels}
-                    selectedModel={workerModels[0] || model}
-                    onModelChange={handleModelChange}
-                    onOpenByok={() => setShowByokModal(true)}
-                    showModelSelector={false}
-                    templates={[
-                      { label: 'Same-Tab Flow', text: 'Open https://example.com, click the More information link, then extract the page headings and verify the final page.' },
-                      { label: 'Separate-Tab Compare', text: 'Open https://example.com and compare it with https://www.iana.org/domains/reserved, then verify and summarize both tabs.' },
-                      { label: 'Code Review & Audit', text: 'Audit recent commits, check for edge-case regressions, and formulate fixes.' },
-                      { label: 'Feature Spec', text: 'Draft a fullstack implementation spec with API models, components, and tests.' },
-                    ]}
-                    headerText="Mission Brief"
-                    headerAction={
-                      <button
-                        type="button"
-                        onClick={() => setShowByokModal(true)}
-                        className="inline-flex items-center gap-1.5 rounded-md border border-white/[0.08] bg-white/[0.03] px-2 py-0.5 text-[11px] text-slate-300 transition-colors hover:border-white/20 hover:text-white cursor-pointer"
-                        title="Configure API Keys (BYOK)"
-                      >
-                        <KeyRound className="size-3 text-[#00df81]" />
-                        <span>BYOK {configuredProviderCount}/7</span>
-                      </button>
-                    }
-                    placeholder="Describe your objective…"
-                    loading={launching}
-                    minHeight={64}
-                    maxHeight={160}
-                    submitLabel="Launch Swarm"
-                    submitLoadingLabel="Deploying…"
-                    className="min-h-[220px] flex-1 overflow-hidden flex flex-col"
-                  />
+                  <BorderBeam
+                    size="md"
+                    colorVariant="colorful"
+                    theme="dark"
+                    borderRadius={16}
+                    duration={2.2}
+                    strength={0.65}
+                    className="min-h-[220px] flex-1 flex flex-col"
+                  >
+                    <AIPrompt
+                      value={objective}
+                      onChange={setObjective}
+                      onSubmit={(val, selectedModelId, modelProvider) => {
+                        const targetModel = selectedModelId || workerModels[0] || model;
+                        const targetProvider = (modelProvider as ModelProvider) || getProviderForModel(targetModel);
+                        handleModelChange(targetModel, targetProvider);
+                        handleLaunch(undefined, val, targetModel, targetProvider);
+                      }}
+                      models={availablePromptModels}
+                      selectedModel={workerModels[0] || model}
+                      onModelChange={handleModelChange}
+                      onOpenByok={() => setShowByokModal(true)}
+                      showModelSelector={false}
+                      headerText="Prompt"
+                      headerAction={
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setShowSkillsModal(true)}
+                            className={cn(
+                              'inline-flex items-center gap-1.5 rounded-lg border px-2 py-0.5 text-[11px] font-medium transition-colors cursor-pointer',
+                              selectedSkills.length > 0
+                                ? 'border-[#30d158]/35 bg-[#30d158]/10 text-[#30d158] hover:bg-[#30d158]/15'
+                                : 'border-white/[0.08] bg-white/[0.04] text-white/75 hover:border-white/20 hover:text-white',
+                            )}
+                            title="Manage skills"
+                          >
+                            <BookOpen className="size-3 text-[#30d158]" />
+                            <span>
+                              {selectedSkills.length > 0
+                                ? `Skills (${selectedSkills.length})`
+                                : `Skills (${swarmSkills.length || 6})`}
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => skillFileInputRef.current?.click()}
+                            disabled={uploadingSkill}
+                            className="inline-flex items-center gap-1 rounded-lg border border-white/[0.08] bg-white/[0.04] px-2 py-0.5 text-[11px] font-medium text-white/75 transition-colors hover:border-white/20 hover:text-white disabled:opacity-50 cursor-pointer"
+                            title="Upload SKILL.md"
+                          >
+                            <Upload className="size-3 text-[#30d158]" />
+                            <span>{uploadingSkill ? 'Adding…' : 'Add Skill'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setShowByokModal(true)}
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-white/[0.04] px-2 py-0.5 text-[11px] font-medium text-white/75 transition-colors hover:border-white/20 hover:text-white cursor-pointer"
+                            title="API Keys"
+                          >
+                            <KeyRound className="size-3 text-[#30d158]" />
+                            <span className="tabular-nums">Keys {configuredProviderCount}/7</span>
+                          </button>
+                        </div>
+                      }
+                      placeholder="Describe a task…"
+                      loading={launching}
+                      minHeight={64}
+                      maxHeight={160}
+                      submitLabel="Launch"
+                      submitLoadingLabel="Launching…"
+                      className="h-full w-full flex-1 overflow-hidden flex flex-col"
+                    />
+                  </BorderBeam>
                 </div>
 
                 {/* Right: Launch Page Hub with Chat History, BYOK & Config (lg:col-span-5) */}
@@ -1800,12 +2004,12 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
                           'flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer',
                           launchRightTab === 'byok'
                             ? 'bg-white/[0.1] text-white'
-                            : 'text-slate-400 hover:text-slate-200'
+                            : 'text-white/50 hover:text-white/85'
                         )}
                       >
                         <KeyRound className="size-3.5" />
-                        BYOK Keys
-                        <span className="font-mono text-[10px] text-[#00df81]">
+                        API Keys
+                        <span className="tabular-nums text-[11px] text-white/45">
                           {configuredProviderCount}/7
                         </span>
                       </button>
@@ -1945,11 +2149,11 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
                     </div>
                   )}
 
-                  {/* Tab 2: BYOK Keys Content */}
+                  {/* Tab 2: API Keys Content */}
                   {launchRightTab === 'byok' && (
                     <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-2.5">
-                      <p className="text-[11px] text-slate-400 px-0.5">
-                        Personal API keys stay in local browser storage.
+                      <p className="text-[11px] text-white/45 px-0.5">
+                        Stored locally in your browser.
                       </p>
 
                       <div className="divide-y divide-white/[0.06] rounded-lg border border-white/[0.07] bg-black/25">
@@ -2009,132 +2213,135 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
 
                   {/* Tab 3: Swarm Config Content */}
                   {launchRightTab === 'config' && (
-                    <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-3 flex flex-col justify-between">
-                      <div className="space-y-3">
-                        <div className="rounded-lg border border-white/[0.07] bg-black/25 p-3">
-                          <div className="mb-2 flex items-center justify-between">
-                            <div>
-                              <p className="text-xs font-medium text-slate-100">Worker Mesh Size</p>
-                              <p className="text-[11px] text-slate-500">Concurrent sub-agent nodes</p>
-                            </div>
-                            <span className="font-mono text-xs text-[#00df81]">
-                              {maxAgents} {maxAgents === 1 ? 'node' : 'nodes'}
-                            </span>
+                    <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-3">
+                      <div className="rounded-xl border border-white/[0.08] bg-white/[0.02] p-3">
+                        <label className="flex cursor-pointer items-center justify-between">
+                          <div>
+                            <span className="block text-xs font-medium text-white/95">Require Approval</span>
+                            <span className="text-[11px] text-white/45">Pause before final output</span>
                           </div>
                           <input
-                            type="range"
-                            min={1}
-                            max={3}
-                            step={1}
-                            value={maxAgents}
-                            onChange={(e) => setMaxAgents(Number(e.target.value))}
-                            className="h-1.5 w-full cursor-pointer appearance-none rounded-lg bg-white/10 accent-[#00df81]"
+                            type="checkbox"
+                            checked={hitl}
+                            onChange={(e) => setHitl(e.target.checked)}
+                            className="size-4 accent-[#30d158]"
                           />
-                          <label className="mt-3 flex cursor-pointer items-center justify-between border-t border-white/[0.06] pt-2.5">
-                            <div>
-                              <span className="block text-xs font-medium text-slate-100">Human Checkpoint</span>
-                              <span className="text-[11px] text-slate-500">Pause for approval before synthesis</span>
-                            </div>
-                            <input
-                              type="checkbox"
-                              checked={hitl}
-                              onChange={(e) => setHitl(e.target.checked)}
-                              className="size-4 accent-[#00df81]"
-                            />
-                          </label>
-                        </div>
+                        </label>
+                      </div>
 
-                        <div className="rounded-lg border border-white/[0.07] bg-black/25 p-3">
-                          <div className="mb-2 flex items-center justify-between">
-                            <span className="text-xs font-medium text-slate-100">Integrations</span>
-                            <span className="font-mono text-[10px] text-slate-500">OAuth 2.0</span>
+                      <div className="rounded-xl border border-white/[0.08] bg-white/[0.02] p-3">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <p className="text-xs font-medium text-white/95">Skills</p>
+                            <p className="text-[11px] text-white/45">
+                              {swarmSkills.length} available ·{' '}
+                              {selectedSkills.length > 0
+                                ? `${selectedSkills.length} pinned`
+                                : 'Auto'}
+                            </p>
                           </div>
-                          <div className="space-y-2.5 divide-y divide-white/[0.06]">
-                            <div className="flex items-center justify-between gap-3">
-                              <div className="min-w-0 flex-1">
-                                <p className="text-xs font-medium text-slate-200">Google Workspace</p>
-                                <p className={cn('text-[11px] truncate', isGoogleConnected ? 'text-[#00df81]' : 'text-slate-500')}>
-                                  {gmailEmail ? `Connected: ${gmailEmail}` : isGoogleConnected ? 'Connected' : 'Gmail, Drive, Docs, Sheets & Calendar'}
-                                </p>
-                              </div>
-                              {isGoogleConnected ? (
-                                <button
-                                  type="button"
-                                  onClick={handleDisconnectGoogle}
-                                  className="rounded-md px-2.5 py-1 text-[11px] text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer"
-                                >
-                                  Disconnect
-                                </button>
-                              ) : (
-                                <GradientButton
-                                  type="button"
-                                  loading={gmailLoading}
-                                  disabled={gmailLoading}
-                                  variant="emerald"
-                                  className="h-7 px-3 text-xs"
-                                  onClick={async () => {
-                                    setGmailLoading(true);
-                                    try {
-                                      await connectGmail();
-                                    } catch (e) {
-                                      console.error(e);
-                                    } finally {
-                                      setGmailLoading(false);
-                                    }
-                                  }}
-                                >
-                                  {gmailLoading ? 'Connecting…' : 'Connect'}
-                                </GradientButton>
-                              )}
-                            </div>
-
-                            <div className="flex items-center justify-between gap-3 pt-2.5">
-                              <div className="min-w-0 flex-1">
-                                <p className="text-xs font-medium text-slate-200">GitHub</p>
-                                <p className={cn('text-[11px] truncate', isGithubConnected ? 'text-[#00df81]' : 'text-slate-500')}>
-                                  {githubLogin ? `Connected: @${githubLogin}` : isGithubConnected ? 'Connected' : 'Repos, issues & code search'}
-                                </p>
-                              </div>
-                              {isGithubConnected ? (
-                                <button
-                                  type="button"
-                                  onClick={handleDisconnectGithub}
-                                  className="rounded-md px-2.5 py-1 text-[11px] text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer"
-                                >
-                                  Disconnect
-                                </button>
-                              ) : (
-                                <GradientButton
-                                  type="button"
-                                  loading={githubLoading}
-                                  disabled={githubLoading}
-                                  variant="emerald"
-                                  className="h-7 px-3 text-xs"
-                                  onClick={async () => {
-                                    setGithubLoading(true);
-                                    try {
-                                      await connectGithub();
-                                    } catch (e) {
-                                      console.error(e);
-                                    } finally {
-                                      setGithubLoading(false);
-                                    }
-                                  }}
-                                >
-                                  {githubLoading ? 'Connecting…' : 'Connect'}
-                                </GradientButton>
-                              )}
-                            </div>
+                          <div className="flex items-center gap-1.5 flex-shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => skillFileInputRef.current?.click()}
+                              disabled={uploadingSkill}
+                              className="inline-flex items-center gap-1 rounded-lg border border-white/[0.09] bg-white/[0.04] px-2 py-1 text-[11px] font-medium text-white/85 transition-colors hover:bg-white/[0.08] hover:text-white cursor-pointer"
+                            >
+                              <Upload className="size-3 text-[#30d158]" />
+                              Add
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setShowSkillsModal(true)}
+                              className="inline-flex items-center gap-1 rounded-lg border border-white/[0.09] bg-white/[0.04] px-2.5 py-1 text-[11px] font-medium text-white/85 transition-colors hover:bg-white/[0.08] cursor-pointer"
+                            >
+                              Manage
+                            </button>
                           </div>
                         </div>
                       </div>
 
-                      <div className="flex items-center justify-between border-t border-white/[0.06] pt-2.5 text-[11px] text-slate-500">
-                        <div className="flex items-center gap-2">
-                          <span className={cn('size-1.5 rounded-full', backendOnline ? 'bg-[#00df81]' : 'bg-rose-400')} />
-                          <span>{backendOnline ? 'Graph engine online' : 'Engine offline'}</span>
+                      <div className="rounded-xl border border-white/[0.08] bg-white/[0.02] p-3">
+                        <div className="mb-2.5 flex items-center justify-between">
+                          <span className="text-xs font-medium text-white/95">Integrations</span>
                         </div>
-                        <span className="font-mono text-[10px]">DAG v2.0</span>
+                        <div className="space-y-2.5 divide-y divide-white/[0.06]">
+                          <div className="flex items-center justify-between gap-3">
+                            <div className="min-w-0 flex-1">
+                              <p className="text-xs font-medium text-white/90">Google Workspace</p>
+                              <p className={cn('text-[11px] truncate', isGoogleConnected ? 'text-[#30d158]' : 'text-white/45')}>
+                                {gmailEmail ? gmailEmail : isGoogleConnected ? 'Connected' : 'Gmail, Drive, Docs, Sheets & Calendar'}
+                              </p>
+                            </div>
+                            {isGoogleConnected ? (
+                              <button
+                                type="button"
+                                onClick={handleDisconnectGoogle}
+                                className="rounded-lg px-2.5 py-1 text-[11px] text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer"
+                              >
+                                Disconnect
+                              </button>
+                            ) : (
+                              <GradientButton
+                                type="button"
+                                loading={gmailLoading}
+                                disabled={gmailLoading}
+                                variant="emerald"
+                                className="h-7 px-3 text-xs"
+                                onClick={async () => {
+                                  setGmailLoading(true);
+                                  try {
+                                    await connectGmail();
+                                  } catch (e) {
+                                    console.error(e);
+                                  } finally {
+                                    setGmailLoading(false);
+                                  }
+                                }}
+                              >
+                                {gmailLoading ? 'Connecting…' : 'Connect'}
+                              </GradientButton>
+                            )}
+                          </div>
+
+                          <div className="flex items-center justify-between gap-3 pt-2.5">
+                            <div className="min-w-0 flex-1">
+                              <p className="text-xs font-medium text-white/90">GitHub</p>
+                              <p className={cn('text-[11px] truncate', isGithubConnected ? 'text-[#30d158]' : 'text-white/45')}>
+                                {githubLogin ? `@${githubLogin}` : isGithubConnected ? 'Connected' : 'Repos, issues & code search'}
+                              </p>
+                            </div>
+                            {isGithubConnected ? (
+                              <button
+                                type="button"
+                                onClick={handleDisconnectGithub}
+                                className="rounded-lg px-2.5 py-1 text-[11px] text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer"
+                              >
+                                Disconnect
+                              </button>
+                            ) : (
+                              <GradientButton
+                                type="button"
+                                loading={githubLoading}
+                                disabled={githubLoading}
+                                variant="emerald"
+                                className="h-7 px-3 text-xs"
+                                onClick={async () => {
+                                  setGithubLoading(true);
+                                  try {
+                                    await connectGithub();
+                                  } catch (e) {
+                                    console.error(e);
+                                  } finally {
+                                    setGithubLoading(false);
+                                  }
+                                }}
+                              >
+                                {githubLoading ? 'Connecting…' : 'Connect'}
+                              </GradientButton>
+                            )}
+                          </div>
+                        </div>
                       </div>
                     </div>
                   )}
@@ -2142,87 +2349,55 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
               </form>
         </div>
 
-        <div className={`h-full min-h-0 ${activeView === 'workspace' ? 'block' : 'hidden'}`}>
-          <CodeWorkspace
-            objective={objective}
-            onObjectiveChange={setObjective}
-            onRunMission={() => {
-              launchedFromWorkspaceRef.current = true;
-              handleLaunch(undefined);
-            }}
-            onClose={() => setActiveView('launch')}
-            onOpenSettings={() => setActiveView('settings')}
-            githubConfigured={isGithubConnected || mcpTokens.some((token) => /github/i.test(token.key) && token.configured)}
-            workspaceFiles={workspaceFiles}
-            workspaceSyncKey={workspaceSyncKey}
-          />
-        </div>
-
-        {/* ═══════ RUNS VIEW ═══════ */}
+              {/* ═══════ RUNS VIEW ═══════ */}
         <div className={`h-full min-h-0 ${activeView === 'runs' ? 'flex' : 'hidden'}`}>
-              {/* Left: Agent list / Chat switcher */}
-              <div
-                className="flex w-[360px] xl:w-[400px] flex-shrink-0 flex-col min-h-0"
-                style={{ borderRight: '1px solid var(--prism-border-card)' }}
-              >
-                {/* Stats bar */}
-                <div className="grid grid-cols-3 gap-1.5 border-b border-white/[0.07] p-2.5 flex-shrink-0">
-                  <div className="rounded-lg border border-white/[0.06] bg-white/[0.02] py-1.5 text-center">
-                    <p className="font-mono text-[10px] uppercase tracking-wider text-slate-500">Runs</p>
-                    <p className="text-sm font-semibold text-white">{agents.length}</p>
+              {/* Left: Source list sidebar */}
+              <div className="flex w-[280px] xl:w-[320px] flex-shrink-0 flex-col min-h-0 border-r border-white/[0.08] bg-white/[0.015]">
+                {/* Clean sidebar summary + segmented switcher */}
+                <div className="flex flex-col gap-2.5 border-b border-white/[0.08] px-3 py-3 flex-shrink-0">
+                  <div className="flex items-center justify-between px-1">
+                    <span className="text-xs font-semibold text-white/90">History</span>
+                    <span className="text-[11px] text-white/45 tabular-nums">
+                      {agents.length} total
+                      {activeAgents > 0 ? ` · ${activeAgents} active` : completedAgents > 0 ? ` · ${completedAgents} done` : ''}
+                    </span>
                   </div>
-                  <div className="rounded-lg border border-white/[0.06] bg-white/[0.02] py-1.5 text-center">
-                    <p className="font-mono text-[10px] uppercase tracking-wider text-slate-500">Active</p>
-                    <p className="text-sm font-semibold text-[#00df81]">{activeAgents}</p>
-                  </div>
-                  <div className="rounded-lg border border-white/[0.06] bg-white/[0.02] py-1.5 text-center">
-                    <p className="font-mono text-[10px] uppercase tracking-wider text-slate-500">Done</p>
-                    <p className="text-sm font-semibold text-white">{completedAgents}</p>
-                  </div>
-                </div>
 
-                {/* Left Pane Sub-Tabs: Swarms vs Chat History */}
-                <div className="flex p-1.5 border-b flex-shrink-0 gap-1" style={{ borderColor: 'var(--prism-border-card)', background: 'rgba(0,0,0,0.2)' }}>
-                  <button
-                    type="button"
-                    onClick={() => setRunsSubTab('agents')}
-                    className="flex-1 py-1 px-2 rounded-md text-[11px] font-semibold transition-all flex items-center justify-center gap-1.5"
-                    style={{
-                      background: runsSubTab === 'agents' ? 'var(--prism-card)' : 'transparent',
-                      color: runsSubTab === 'agents' ? '#fff' : 'var(--prism-muted)',
-                      border: runsSubTab === 'agents' ? '1px solid var(--prism-border-card)' : '1px solid transparent',
-                    }}
-                  >
-                    <Radio className="size-3" style={{ color: runsSubTab === 'agents' ? 'var(--prism-primary)' : 'inherit' }} />
-                    Swarms ({agents.length})
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setRunsSubTab('chat')}
-                    className="flex-1 py-1 px-2 rounded-md text-[11px] font-semibold transition-all flex items-center justify-center gap-1.5"
-                    style={{
-                      background: runsSubTab === 'chat' ? 'var(--prism-card)' : 'transparent',
-                      color: runsSubTab === 'chat' ? '#fff' : 'var(--prism-muted)',
-                      border: runsSubTab === 'chat' ? '1px solid var(--prism-border-card)' : '1px solid transparent',
-                    }}
-                  >
-                    <MessageSquare className="size-3" style={{ color: runsSubTab === 'chat' ? 'var(--prism-primary)' : 'inherit' }} />
-                    Chat ({currentSessionMessages?.length || 0})
-                  </button>
+                  <div className="flex rounded-lg bg-white/[0.05] p-0.5">
+                    <button
+                      type="button"
+                      onClick={() => setRunsSubTab('agents')}
+                      className={cn(
+                        'flex flex-1 items-center justify-center gap-1.5 rounded-[7px] py-1 text-[11.5px] font-medium transition-all cursor-pointer',
+                        runsSubTab === 'agents'
+                          ? 'bg-white/[0.12] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]'
+                          : 'text-white/50 hover:text-white/80',
+                      )}
+                    >
+                      Runs
+                      <span className="tabular-nums text-[10.5px] text-white/45">{agents.length}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setRunsSubTab('chat')}
+                      className={cn(
+                        'flex flex-1 items-center justify-center gap-1.5 rounded-[7px] py-1 text-[11.5px] font-medium transition-all cursor-pointer',
+                        runsSubTab === 'chat'
+                          ? 'bg-white/[0.12] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]'
+                          : 'text-white/50 hover:text-white/80',
+                      )}
+                    >
+                      Chat
+                      <span className="tabular-nums text-[10.5px] text-white/45">{currentSessionMessages?.length || 0}</span>
+                    </button>
+                  </div>
                 </div>
 
                 {/* SubTab Content */}
-                <div className={`min-h-0 flex-1 space-y-2 overflow-y-auto p-2.5 ${runsSubTab === 'agents' ? 'block' : 'hidden'}`}>
+                <div className={`min-h-0 flex-1 space-y-1 overflow-y-auto p-2 ${runsSubTab === 'agents' ? 'block' : 'hidden'}`}>
                   {agents.length === 0 && (
-                    <div
-                      className="rounded-xl p-5 text-sm text-center"
-                      style={{
-                        border: '1px dashed var(--prism-border-card)',
-                        background: 'var(--prism-card)',
-                        color: 'var(--prism-muted)',
-                      }}
-                    >
-                      No swarms yet. Launch a mission to start.
+                    <div className="py-10 text-center text-xs text-white/40">
+                      No runs yet
                     </div>
                   )}
                   <AnimatePresence mode="popLayout">
@@ -2230,10 +2405,10 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
                       <motion.div
                         key={agent.id}
                         layout
-                        initial={{ opacity: 0, y: 8 }}
+                        initial={{ opacity: 0, y: 6 }}
                         animate={{ opacity: 1, y: 0 }}
-                        exit={{ opacity: 0, x: -16, scale: 0.97 }}
-                        transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+                        exit={{ opacity: 0, scale: 0.97 }}
+                        transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
                       >
                         <AgentCard
                           agent={agent}
@@ -2247,15 +2422,15 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
                 </div>
 
                 <div className={`flex min-h-0 flex-1 flex-col ${runsSubTab === 'chat' ? 'flex' : 'hidden'}`}>
-                  <div className="px-3 py-2 text-xs font-semibold text-white flex items-center justify-between border-b" style={{ borderColor: 'var(--prism-border-card)' }}>
+                  <div className="px-3 py-2 text-xs font-medium text-white/90 flex items-center justify-between border-b border-white/[0.08]">
                     <span className="truncate">{currentSession?.title ?? 'New chat'}</span>
-                    <span className="text-[10px] font-mono text-white/40">{currentSessionMessages?.length ?? 0} msgs</span>
+                    <span className="text-[11px] tabular-nums text-white/40">{currentSessionMessages?.length ?? 0}</span>
                   </div>
                   <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-2.5">
                     {!currentSessionMessages?.length && (
-                      <div className="rounded-lg p-3 text-xs" style={{ border: '1px dashed var(--prism-border-card)', background: 'var(--prism-card)', color: 'var(--prism-muted)' }}>
-                        Launch a swarm to start this conversation.
-                      </div>
+                      <p className="py-8 text-center text-xs text-white/40">
+                        No messages yet
+                      </p>
                     )}
                     {currentSessionMessages?.map((message) => {
                       const linkedAgent = message.agentId
@@ -2325,14 +2500,14 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
                   </div>
 
                   {/* Swarm Interactive Chat Input Bar */}
-                  <div className="p-2.5 border-t flex-shrink-0" style={{ borderColor: 'var(--prism-border-card)', background: 'rgba(0,0,0,0.3)' }}>
+                  <div className="p-2.5 border-t border-white/[0.08] flex-shrink-0">
                     <AIPrompt
                       compact
                       models={availablePromptModels}
                       selectedModel={model}
                       onModelChange={handleModelChange}
                       onOpenByok={() => setShowByokModal(true)}
-                      placeholder="Send follow-up objective or prompt to swarm..."
+                      placeholder="Message…"
                       loading={launching}
                       onSubmit={(promptVal, selectedModelId, modelProvider) => {
                         const targetModel = selectedModelId || model;
@@ -2348,120 +2523,108 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
               {/* Right: Inspector */}
               <div className="flex min-h-0 min-w-0 flex-1 flex-col">
                 {!selectedAgent ? (
-                  <div className="grid min-h-0 flex-1 place-items-center p-8">
-                    <div className="max-w-sm text-center">
-                      <div
-                        className="mx-auto mb-5 grid size-16 place-items-center rounded-2xl"
-                        style={{ border: '1px solid var(--prism-border-card)', background: 'var(--prism-card)' }}
-                      >
-                        <ListTree className="size-7" style={{ color: 'var(--prism-muted)' }} />
+                  inspectorTab === 'workspace' ? (
+                    <CodeWorkspace
+                      objective={objective}
+                      onObjectiveChange={setObjective}
+                      onRunMission={() => {
+                        launchedFromWorkspaceRef.current = true;
+                        handleLaunch(undefined);
+                      }}
+                      onClose={() => setInspectorTab('dag')}
+                      onOpenSettings={() => setActiveView('settings')}
+                      githubConfigured={isGithubConnected || mcpTokens.some((token) => /github/i.test(token.key) && token.configured)}
+                      workspaceFiles={workspaceFiles}
+                      workspaceSyncKey={workspaceSyncKey}
+                    />
+                  ) : (
+                    <div className="grid min-h-0 flex-1 place-items-center p-8">
+                      <div className="max-w-xs text-center">
+                        <div className="mx-auto mb-4 grid size-12 place-items-center rounded-2xl border border-white/[0.08] bg-white/[0.03]">
+                          <ListTree className="size-5 text-white/45" />
+                        </div>
+                        <h3 className="text-sm font-semibold text-white/90">Select a run</h3>
+                        <p className="mt-1 text-xs text-white/45">
+                          Choose a run from the sidebar.
+                        </p>
                       </div>
-                      <h3 className="text-lg font-semibold text-white">Select a run to inspect it</h3>
-                      <p className="mt-2 text-sm leading-relaxed" style={{ color: 'var(--prism-muted)' }}>
-                        The inspector shows the pipeline graph, live execution stream, approval controls, and final output.
-                      </p>
                     </div>
-                  </div>
+                  )
                 ) : (
                   <>
                     {/* Inspector header */}
-                    <div
-                      className="flex flex-shrink-0 items-start justify-between gap-4 px-5 py-4"
-                      style={{ borderBottom: '1px solid var(--prism-border-card)' }}
-                    >
+                    <div className="flex flex-shrink-0 flex-wrap items-center justify-between gap-4 border-b border-white/[0.08] px-5 py-3.5">
                       <div className="min-w-0 flex-1">
-                        <div className="mb-2 flex flex-wrap items-center gap-2">
-                          <span
-                            className="rounded-full px-2.5 py-1 text-[11px] font-semibold"
-                            style={{
-                              fontFamily: "'JetBrains Mono', monospace",
-                              background: `${STATUS_COLORS[selectedAgent.status]}22`,
-                              color: STATUS_COLORS[selectedAgent.status],
-                            }}
-                          >
-                            {STATUS_LABELS[selectedAgent.status]}
-                          </span>
-                          <span
-                            className="rounded-full px-2.5 py-1 text-[11px]"
-                            style={{
-                              fontFamily: "'JetBrains Mono', monospace",
-                              border: '1px solid var(--prism-border-card)',
-                              background: 'var(--prism-card)',
-                              color: 'var(--prism-muted)',
-                            }}
-                          >
-                            {selectedAgent.max_agents} worker{selectedAgent.max_agents > 1 ? 's' : ''}
-                          </span>
-                          {selectedAgent.human_in_loop && (
-                            <span
-                              className="rounded-full px-2.5 py-1 text-[11px]"
-                              style={{
-                                fontFamily: "'JetBrains Mono', monospace",
-                                background: 'rgba(251,191,36,0.1)',
-                                color: '#fbbf24',
-                              }}
-                            >
-                              approval checkpoint
-                            </span>
-                          )}
-                        </div>
-                        <h3 className="truncate text-base font-semibold text-white" title={selectedAgent.objective}>
+                        <h3 className="truncate text-[15px] font-semibold tracking-[-0.015em] text-white" title={selectedAgent.objective}>
                           {selectedAgent.objective}
                         </h3>
-                        <p className="mt-1 truncate text-xs" style={{ fontFamily: "'JetBrains Mono', monospace", color: 'var(--prism-muted)' }}>
-                          {selectedAgentModelLabel}
-                        </p>
-                      </div>
-
-                      <div className="flex flex-shrink-0 flex-col items-end gap-3">
-                        <div className="flex flex-wrap items-center justify-end gap-2">
-                          {selectedAgent.status === 'awaiting_approval' && (
+                        <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-white/50 tabular-nums">
+                          <span
+                            className="inline-flex items-center gap-1.5 font-medium"
+                            style={{ color: STATUS_COLORS[selectedAgent.status] }}
+                          >
+                            <span
+                              className="size-1.5 rounded-full"
+                              style={{ backgroundColor: STATUS_COLORS[selectedAgent.status] }}
+                            />
+                            {STATUS_LABELS[selectedAgent.status]}
+                          </span>
+                          <span className="text-white/25">·</span>
+                          <span>{selectedAgent.max_agents} worker{selectedAgent.max_agents > 1 ? 's' : ''}</span>
+                          {selectedAgent.human_in_loop && (
                             <>
-                              <motion.button
-                                type="button"
-                                onClick={() => approveAgent(selectedAgent.id, false).then(refresh)}
-                                className="inline-flex h-9 items-center gap-1.5 rounded-lg px-3 text-xs font-semibold"
-                                style={{ border: '1px solid rgba(248,113,113,0.25)', background: 'rgba(248,113,113,0.08)', color: '#fca5a5' }}
-                                whileTap={{ scale: 0.95 }}
-                              >
-                                <X className="size-3.5" />
-                                Reject
-                              </motion.button>
-                              <motion.button
-                                type="button"
-                                onClick={() => approveAgent(selectedAgent.id, true).then(refresh)}
-                                className="inline-flex h-9 items-center gap-1.5 rounded-lg px-3 text-xs font-semibold"
-                                style={{ background: 'var(--prism-primary)', color: '#000' }}
-                                whileTap={{ scale: 0.95 }}
-                              >
-                                <Check className="size-3.5" />
-                                Approve
-                              </motion.button>
+                              <span className="text-white/25">·</span>
+                              <span className="text-amber-300/90">Approval gate</span>
                             </>
                           )}
-                          {(selectedAgent.status === 'failed' ||
-                            selectedAgent.status === 'cancelled' ||
-                            (selectedAgent.resumable &&
-                              !['initialising', 'planning', 'running', 'awaiting_approval'].includes(selectedAgent.status))) && (
-                            <motion.button
-                              type="button"
-                              onClick={() => handleResumeRun(selectedAgent)}
-                              disabled={resumingId === selectedAgent.id}
-                              className="inline-flex h-9 items-center gap-1.5 rounded-lg px-3 text-xs font-semibold disabled:opacity-50"
-                              style={{ background: 'var(--prism-primary)', color: '#000' }}
-                              whileTap={{ scale: 0.95 }}
-                              title="Resume from the last saved LangGraph SQLite checkpoint"
-                            >
-                              <RotateCcw className="size-3.5" />
-                              {resumingId === selectedAgent.id ? 'Resuming...' : 'Resume Run'}
-                            </motion.button>
+                          {selectedAgentModelLabel && (
+                            <>
+                              <span className="text-white/25">·</span>
+                              <span className="truncate">{selectedAgentModelLabel}</span>
+                            </>
                           )}
                         </div>
-                        {/* Inspector sub-tabs */}
-                        <div
-                          className="flex rounded-xl p-1"
-                          style={{ border: '1px solid var(--prism-border-card)', background: 'rgba(0,0,0,0.3)' }}
-                        >
+                      </div>
+
+                      <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+                        {selectedAgent.status === 'awaiting_approval' && (
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => approveAgent(selectedAgent.id, false).then(refresh)}
+                              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/[0.1] bg-white/[0.05] px-3 text-xs font-medium text-white/85 transition-all hover:bg-white/[0.1] active:scale-[0.97] cursor-pointer"
+                            >
+                              <X className="size-3.5" />
+                              Reject
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => approveAgent(selectedAgent.id, true).then(refresh)}
+                              className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#30d158] px-3 text-xs font-semibold text-black transition-all hover:opacity-90 active:scale-[0.97] cursor-pointer"
+                            >
+                              <Check className="size-3.5" />
+                              Approve
+                            </button>
+                          </div>
+                        )}
+                        {(selectedAgent.status === 'failed' ||
+                          selectedAgent.status === 'cancelled' ||
+                          (selectedAgent.resumable &&
+                            !['initialising', 'planning', 'running', 'awaiting_approval'].includes(selectedAgent.status))) && (
+                          <button
+                            type="button"
+                            onClick={() => handleResumeRun(selectedAgent)}
+                            disabled={resumingId === selectedAgent.id}
+                            className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#30d158] px-3 text-xs font-semibold text-black transition-all hover:opacity-90 active:scale-[0.97] disabled:opacity-50 cursor-pointer"
+                            title="Resume from last saved checkpoint"
+                          >
+                            <RotateCcw className="size-3.5" />
+                            {resumingId === selectedAgent.id ? 'Resuming…' : 'Resume'}
+                          </button>
+                        )}
+
+                        {/* Inspector segmented control */}
+                        <div className="flex max-w-full items-center overflow-x-auto rounded-xl border border-white/[0.08] bg-white/[0.04] p-0.5">
                           {([
                             { id: 'dag' as InspectorTab, label: 'Pipeline', icon: GitBranch },
                             {
@@ -2470,31 +2633,46 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
                               icon: Globe,
                               dot: Boolean(browserState?.browser_used || browserState?.active),
                             },
+                            {
+                              id: 'workspace' as InspectorTab,
+                              label: 'Workspace',
+                              icon: Code2,
+                              dot: Boolean(workspaceFiles?.length || selectedAgent.semantic_plan?.tab_mode === 'code_workspace'),
+                            },
                             { id: 'logs' as InspectorTab, label: 'Logs', icon: TerminalSquare },
                             {
                               id: 'checkpoints' as InspectorTab,
-                              label: `Time-Travel${checkpoints.length ? ` (${checkpoints.length})` : ''}`,
+                              label: `Checkpoints${checkpoints.length ? ` (${checkpoints.length})` : ''}`,
                               icon: History,
                             },
                             { id: 'output' as InspectorTab, label: 'Output', icon: Sparkles, dot: !!selectedAgent.result },
                           ]).map((tab) => {
                             const TabIcon = tab.icon;
+                            const isActive = inspectorTab === tab.id;
                             return (
                               <button
                                 key={tab.id}
                                 type="button"
                                 onClick={() => setInspectorTab(tab.id)}
-                                className="relative inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition-colors"
-                                style={{
-                                  background: inspectorTab === tab.id ? '#fff' : 'transparent',
-                                  color: inspectorTab === tab.id ? 'var(--prism-board)' : 'var(--prism-muted)',
-                                }}
-                              >
-                                <TabIcon className="size-3.5" />
-                                {tab.label}
-                                {tab.dot && (
-                                  <span className="absolute right-1.5 top-1.5 size-1.5 rounded-full" style={{ background: 'var(--prism-primary)' }} />
+                                className={cn(
+                                  'relative inline-flex h-7 flex-shrink-0 items-center gap-1.5 whitespace-nowrap rounded-[9px] px-2.5 text-xs font-medium transition-colors cursor-pointer active:scale-[0.97]',
+                                  isActive ? 'text-white' : 'text-white/50 hover:text-white/85',
                                 )}
+                              >
+                                {isActive && (
+                                  <motion.div
+                                    layoutId="inspector-tab-pill"
+                                    className="absolute inset-0 rounded-[9px] bg-white/[0.13] shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]"
+                                    transition={{ type: 'spring', stiffness: 460, damping: 36 }}
+                                  />
+                                )}
+                                <span className="relative z-10 flex items-center gap-1.5">
+                                  <TabIcon className="size-3.5" />
+                                  {tab.label}
+                                  {tab.dot && (
+                                    <span className="size-1.5 rounded-full bg-[#30d158]" />
+                                  )}
+                                </span>
                               </button>
                             );
                           })}
@@ -2506,40 +2684,27 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
                     <div className="min-h-0 flex-1 overflow-hidden">
                       {/* Pipeline / DAG */}
                       <div className={`h-full min-h-0 ${inspectorTab === 'dag' ? 'grid grid-rows-[minmax(240px,42%)_1fr]' : 'hidden'}`}>
-                        <div className="p-4" style={{ borderBottom: '1px solid var(--prism-border-card)' }}>
+                        <div className="border-b border-white/[0.08] p-4">
                           <div className="mb-3 flex items-center justify-between">
-                            <div className="flex items-center gap-2 text-sm font-semibold text-white">
-                              <GitBranch className="size-4" style={{ color: 'var(--prism-primary)' }} />
-                              Execution Map
-                            </div>
-                            <div className="flex items-center gap-2">
-                              <button
-                                type="button"
-                                onClick={() => setInspectorTab('browser')}
-                                className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 font-mono text-[10.5px] font-semibold transition-colors cursor-pointer"
-                                style={{
-                                  background: 'rgba(0,223,129,0.12)',
-                                  color: '#00df81',
-                                  border: '1px solid rgba(0,223,129,0.3)',
-                                }}
-                              >
-                                <Globe className="size-3" />
-                                Live Browser ({selectedAgent.max_agents})
-                              </button>
-                              <span style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: '10px', color: 'var(--prism-muted)' }}>
-                                {selectedAgent.id.slice(0, 8)}
-                              </span>
-                            </div>
+                            <span className="text-xs font-semibold text-white/85">Pipeline</span>
+                            <button
+                              type="button"
+                              onClick={() => setInspectorTab('browser')}
+                              className="inline-flex items-center gap-1.5 rounded-lg bg-white/[0.06] px-2.5 py-1 text-[11px] font-medium text-white/80 transition-colors hover:bg-white/[0.1] hover:text-white cursor-pointer"
+                            >
+                              <Globe className="size-3 text-[#30d158]" />
+                              Open Browser ({selectedAgent.max_agents})
+                            </button>
                           </div>
                           <SwarmDagGraph agent={selectedAgent} logLines={logLines} />
                         </div>
-                        <div className="min-h-0 overflow-y-auto p-4" style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: '0.75rem' }}>
-                          <div className="mb-3 flex items-center justify-between pb-2" style={{ borderBottom: '1px solid var(--prism-border-card)' }}>
-                            <span style={{ color: 'var(--prism-muted)' }}>Live log tail</span>
-                            <span style={{ color: 'var(--prism-primary)' }}>{selectedAgent.status}</span>
+                        <div className="min-h-0 overflow-y-auto p-4 font-mono text-xs">
+                          <div className="mb-3 flex items-center justify-between border-b border-white/[0.07] pb-2 font-sans">
+                            <span className="text-xs font-medium text-white/50">Logs</span>
+                            <span className="text-xs capitalize text-white/70">{selectedAgent.status.replace('_', ' ')}</span>
                           </div>
                           <TransferProgress status={transferStatus} onCancel={() => cancelAgentOperation(selectedAgent.id).catch((err) => toast.error(String(err)))} />
-                          {logLines.length === 0 && <p style={{ color: 'rgba(255,255,255,0.3)' }}>Waiting for log output...</p>}
+                          {logLines.length === 0 && <p className="font-sans text-xs text-white/35">No logs yet</p>}
                           {logLines.map((line, i) => {
                             const isError = line.includes('❌') || line.includes('⚠️') || line.includes('failed');
                             const isSuccess = line.includes('✅') || line.includes('🎉') || line.includes('completed');
@@ -2547,10 +2712,9 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
                             return (
                               <div
                                 key={i}
-                                className="py-1 leading-relaxed"
+                                className="border-b border-white/[0.04] py-1 leading-relaxed"
                                 style={{
-                                  borderBottom: '1px solid rgba(255,255,255,0.03)',
-                                  color: isError ? '#f87171' : isSuccess ? '#00df81' : isWarning ? '#fbbf24' : 'rgba(255,255,255,0.72)',
+                                  color: isError ? '#ff6961' : isSuccess ? '#30d158' : isWarning ? '#ffd60a' : 'rgba(255,255,255,0.72)',
                                 }}
                               >
                                 {line}
@@ -2558,9 +2722,9 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
                             );
                           })}
                           {!isTerminal(selectedAgent.status) && (
-                            <div className="mt-4 flex items-center gap-3 pt-4" style={{ borderTop: '1px solid var(--prism-border-card)' }}>
-                              <GridLoader color="#00df81" pattern="plus-hollow" size="sm" gap={3} rounded speed="fast" />
-                              <span style={{ color: 'rgba(0,223,129,0.8)' }}>Running tasks...</span>
+                            <div className="mt-4 flex items-center gap-3 border-t border-white/[0.07] pt-4 font-sans">
+                              <GridLoader color="#30d158" pattern="plus-hollow" size="sm" gap={3} rounded speed="fast" />
+                              <span className="text-xs text-white/60">Running…</span>
                             </div>
                           )}
                           <div ref={logsEndRef} />
@@ -2572,17 +2736,37 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
                         <SwarmBrowserWindow agent={selectedAgent} browserState={browserState} />
                       </div>
 
+                      {/* Code Workspace Tab (right next to Browser) */}
+                      <div className={`h-full min-h-0 ${inspectorTab === 'workspace' ? 'block' : 'hidden'}`}>
+                        <CodeWorkspace
+                          objective={objective || selectedAgent.objective}
+                          onObjectiveChange={setObjective}
+                          onRunMission={() => {
+                            launchedFromWorkspaceRef.current = true;
+                            handleLaunch(undefined, objective || selectedAgent.objective);
+                          }}
+                          onOpenSettings={() => setActiveView('settings')}
+                          githubConfigured={isGithubConnected || mcpTokens.some((token) => /github/i.test(token.key) && token.configured)}
+                          workspaceFiles={workspaceState?.enabled && workspaceState.files.length > 0 ? null : workspaceFiles}
+                          workspaceSyncKey={workspaceSyncKey}
+                          liveWorkspace={workspaceState}
+                          isLiveRun={!isTerminal(selectedAgent.status)}
+                          onSaveFile={(filePath, content) => {
+                            saveAgentWorkspaceFile(selectedAgent.id, filePath, content)
+                              .then((res) => setWorkspaceState(res.workspace))
+                              .catch(() => {});
+                          }}
+                        />
+                      </div>
+
                       {/* Logs Tab */}
-                      <div
-                        className={`h-full overflow-y-auto p-5 ${inspectorTab === 'logs' ? 'block' : 'hidden'}`}
-                        style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: '0.75rem' }}
-                      >
-                        <div className="sticky top-0 z-10 mb-4 flex items-center justify-between pb-3" style={{ borderBottom: '1px solid var(--prism-border-card)', background: 'var(--prism-board)' }}>
-                          <span style={{ color: 'var(--prism-muted)' }}>Execution stream / {selectedAgent.id}</span>
-                          <span style={{ color: 'var(--prism-primary)' }}>{selectedAgent.status}</span>
+                      <div className={`h-full overflow-y-auto p-5 font-mono text-xs ${inspectorTab === 'logs' ? 'block' : 'hidden'}`}>
+                        <div className="sticky top-0 z-10 mb-4 flex items-center justify-between border-b border-white/[0.08] bg-[#12141a]/90 pb-3 font-sans backdrop-blur-md">
+                          <span className="text-xs font-medium text-white/60">Execution Logs</span>
+                          <span className="text-xs capitalize text-white/75">{selectedAgent.status.replace('_', ' ')}</span>
                         </div>
                         <TransferProgress status={transferStatus} onCancel={() => cancelAgentOperation(selectedAgent.id).catch((err) => toast.error(String(err)))} />
-                        {logLines.length === 0 && <p style={{ color: 'rgba(255,255,255,0.3)' }}>Waiting for log output...</p>}
+                        {logLines.length === 0 && <p className="font-sans text-xs text-white/35">No logs yet</p>}
                         {logLines.map((line, i) => {
                           const isError = line.includes('❌') || line.includes('⚠️') || line.includes('failed');
                           const isSuccess = line.includes('✅') || line.includes('🎉') || line.includes('completed');
@@ -2590,10 +2774,9 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
                           return (
                             <div
                               key={i}
-                              className="py-1.5 leading-relaxed"
+                              className="border-b border-white/[0.04] py-1.5 leading-relaxed"
                               style={{
-                                borderBottom: '1px solid rgba(255,255,255,0.03)',
-                                color: isError ? '#f87171' : isSuccess ? '#00df81' : isWarning ? '#fbbf24' : 'rgba(255,255,255,0.82)',
+                                color: isError ? '#ff6961' : isSuccess ? '#30d158' : isWarning ? '#ffd60a' : 'rgba(255,255,255,0.8)',
                               }}
                             >
                               {line}
@@ -2601,9 +2784,9 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
                           );
                         })}
                         {!isTerminal(selectedAgent.status) && (
-                          <div className="mt-5 flex items-center gap-3 pt-5" style={{ borderTop: '1px solid var(--prism-border-card)' }}>
-                            <GridLoader color="#00df81" pattern="plus-hollow" size="sm" gap={3} rounded speed="fast" />
-                            <span style={{ color: 'rgba(0,223,129,0.8)' }}>Live streaming execution logs...</span>
+                          <div className="mt-5 flex items-center gap-3 border-t border-white/[0.08] pt-5 font-sans">
+                            <GridLoader color="#30d158" pattern="plus-hollow" size="sm" gap={3} rounded speed="fast" />
+                            <span className="text-xs text-white/60">Streaming…</span>
                           </div>
                         )}
                         <div ref={logsEndRef} />
@@ -2612,93 +2795,91 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
                       {/* Output Tab */}
                       <div className={`h-full overflow-y-auto p-6 ${inspectorTab === 'output' ? 'block' : 'hidden'}`}>
                         <div className="mx-auto max-w-3xl">
-                          <div className="mb-5 flex items-center justify-between gap-3 pb-4" style={{ borderBottom: '1px solid var(--prism-border-card)' }}>
-                            <div className="flex items-center gap-2">
-                              <Sparkles className="size-4" style={{ color: 'var(--prism-primary)' }} />
-                              <h3 className="text-base font-semibold text-white">Final Output</h3>
-                            </div>
+                          <div className="mb-5 flex items-center justify-between gap-3 border-b border-white/[0.08] pb-4">
+                            <h3 className="text-sm font-semibold text-white">Output</h3>
                             {selectedAgent.result && (() => {
                               const extracted = extractWorkspaceFilesFromMarkdown(selectedAgent.result);
                               return (
                                 <div className="flex items-center gap-2">
-                                  {extracted.length > 0 && (
+                                  {(extracted.length > 0 || workspaceState?.enabled) && (
                                     <button
                                       type="button"
                                       onClick={() => {
-                                        setWorkspaceFiles(extracted);
-                                        setWorkspaceSyncKey((k) => k + 1);
-                                        setActiveView('workspace');
+                                        if (extracted.length > 0 && !workspaceState?.files?.length) {
+                                          setWorkspaceFiles(extracted);
+                                          setWorkspaceSyncKey((k) => k + 1);
+                                        }
+                                        setInspectorTab('workspace');
                                       }}
-                                      className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#00df81] px-3 text-xs font-semibold text-[#06190e] transition-opacity hover:opacity-90 cursor-pointer"
+                                      className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#30d158] px-3 text-xs font-semibold text-black transition-opacity hover:opacity-90 active:scale-[0.97] cursor-pointer"
                                     >
                                       <Code2 className="size-3.5" />
-                                      Open in Workspace ({extracted.length})
+                                      Open in Workspace{workspaceState?.files?.length ? ` (${workspaceState.files.length})` : extracted.length > 0 ? ` (${extracted.length})` : ''}
                                     </button>
                                   )}
-                                  <motion.button
+                                  <button
                                     type="button"
                                     onClick={() => {
                                       navigator.clipboard.writeText(selectedAgent.result ?? '');
-                                      toast.success('Output copied to clipboard');
+                                      toast.success('Copied');
                                     }}
-                                    className="inline-flex h-8 items-center gap-2 rounded-lg px-3 text-xs font-semibold"
-                                    style={{
-                                      border: '1px solid var(--prism-border-card)',
-                                      background: 'var(--prism-card)',
-                                      color: 'var(--prism-muted)',
-                                    }}
-                                    whileHover={{ borderColor: 'rgba(0,223,129,0.3)', color: '#fff' }}
-                                    whileTap={{ scale: 0.95 }}
+                                    className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/[0.1] bg-white/[0.05] px-3 text-xs font-medium text-white/80 transition-all hover:bg-white/[0.1] hover:text-white active:scale-[0.97] cursor-pointer"
                                   >
                                     <Clipboard className="size-3.5" />
                                     Copy
-                                  </motion.button>
+                                  </button>
                                 </div>
                               );
                             })()}
                           </div>
                           {selectedAgent.result ? (
-                            <article
-                              className="rounded-xl p-6 text-sm leading-relaxed"
-                              style={{
-                                border: '1px solid var(--prism-border-card)',
-                                background: 'rgba(0,0,0,0.3)',
-                                color: 'rgba(255,255,255,0.86)',
-                              }}
-                            >
-                              <MarkdownRenderer content={selectedAgent.result ?? ''} />
-                            </article>
+                            selectedAgent.status === 'failed' || /^Error:/i.test(selectedAgent.result.trim()) ? (
+                              (() => {
+                                const raw = selectedAgent.result.trim();
+                                const codeMatch = raw.match(/Error code:\s*(\d+)/i);
+                                const msgMatch = raw.match(/['"]message['"]\s*:\s*['"]([^'"]+)['"]/i);
+                                const cleanMessage = (msgMatch ? msgMatch[1] : raw.replace(/^Error:\s*/i, ''))
+                                  .replace(/`/g, '');
+                                return (
+                                  <div className="rounded-2xl border border-[#ff453a]/25 bg-[#ff453a]/[0.06] p-5">
+                                    <div className="flex items-start gap-3">
+                                      <AlertCircle className="mt-0.5 size-4 flex-shrink-0 text-[#ff453a]" />
+                                      <div className="min-w-0 flex-1 space-y-1">
+                                        <p className="text-xs font-semibold text-[#ff6961]">
+                                          {codeMatch ? `Request failed (${codeMatch[1]})` : 'Run failed'}
+                                        </p>
+                                        <p className="text-[13px] leading-relaxed text-white/75 break-words">
+                                          {cleanMessage}
+                                        </p>
+                                      </div>
+                                    </div>
+                                  </div>
+                                );
+                              })()
+                            ) : (
+                              <article className="rounded-2xl border border-white/[0.08] bg-white/[0.02] p-6 text-sm leading-relaxed text-white/85">
+                                <MarkdownRenderer content={selectedAgent.result ?? ''} />
+                              </article>
+                            )
                           ) : (
-                            <div
-                              className="rounded-xl p-12 text-center"
-                              style={{
-                                border: '1px dashed var(--prism-border-card)',
-                                background: 'var(--prism-card)',
-                              }}
-                            >
-                              <Sparkles className="mx-auto mb-4 size-8" style={{ color: 'var(--prism-muted)' }} />
-                              <p className="text-sm font-semibold" style={{ color: 'rgba(255,255,255,0.6)' }}>
-                                Output is being generated
-                              </p>
-                              <p className="mt-1 text-xs" style={{ color: 'var(--prism-muted)' }}>
-                                The sub-agents are still processing this objective.
+                            <div className="rounded-2xl border border-white/[0.08] bg-white/[0.02] p-12 text-center">
+                              <Sparkles className="mx-auto mb-3 size-6 text-white/35" />
+                              <p className="text-sm font-medium text-white/75">
+                                Generating output…
                               </p>
                             </div>
                           )}
                         </div>
                       </div>
 
-                      {/* LangGraph Time-Travel & Checkpoints Tab */}
+                      {/* Checkpoints Tab */}
                       <div className={`h-full overflow-y-auto p-6 ${inspectorTab === 'checkpoints' ? 'block' : 'hidden'}`}>
                         <div className="mx-auto max-w-3xl space-y-4">
-                          <div className="flex flex-wrap items-center justify-between gap-3 pb-4" style={{ borderBottom: '1px solid var(--prism-border-card)' }}>
+                          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.08] pb-4">
                             <div>
-                              <div className="flex items-center gap-2">
-                                <History className="size-4" style={{ color: 'var(--prism-primary)' }} />
-                                <h3 className="text-base font-semibold text-white">LangGraph Time-Travel Checkpoints</h3>
-                              </div>
-                              <p className="mt-1 text-xs" style={{ color: 'var(--prism-muted)' }}>
-                                Every node transition is persisted to SQLite. Resume interrupted runs or fork execution from any earlier checkpoint.
+                              <h3 className="text-sm font-semibold text-white">Checkpoints</h3>
+                              <p className="mt-0.5 text-xs text-white/45">
+                                Resume or branch from a saved step.
                               </p>
                             </div>
                             <button
@@ -2708,12 +2889,7 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
                                 resumingId === selectedAgent.id ||
                                 ['initialising', 'planning', 'running'].includes(selectedAgent.status)
                               }
-                              className="inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-semibold disabled:opacity-40"
-                              style={{
-                                background: 'rgba(0,223,129,0.15)',
-                                color: '#00df81',
-                                border: '1px solid rgba(0,223,129,0.35)',
-                              }}
+                              className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#30d158]/15 px-3 text-xs font-medium text-[#30d158] transition-colors hover:bg-[#30d158]/25 disabled:opacity-40 cursor-pointer"
                             >
                               <RotateCcw className="size-3.5" />
                               Resume Latest
@@ -2721,58 +2897,38 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
                           </div>
 
                           {loadingCheckpoints ? (
-                            <p className="text-xs font-mono" style={{ color: 'var(--prism-muted)' }}>Loading checkpoints...</p>
+                            <p className="text-xs text-white/45">Loading checkpoints…</p>
                           ) : checkpoints.length === 0 ? (
-                            <div
-                              className="rounded-xl p-8 text-center text-xs"
-                              style={{
-                                border: '1px dashed var(--prism-border-card)',
-                                background: 'var(--prism-card)',
-                                color: 'var(--prism-muted)',
-                              }}
-                            >
-                              No LangGraph checkpoints recorded for this run yet.
+                            <div className="rounded-2xl border border-white/[0.08] bg-white/[0.02] p-8 text-center text-xs text-white/45">
+                              No checkpoints yet.
                             </div>
                           ) : (
-                            <div className="space-y-2.5">
+                            <div className="space-y-2">
                               {checkpoints.map((cp) => (
                                 <div
                                   key={cp.checkpoint_id}
-                                  className="flex flex-wrap items-center justify-between gap-3 rounded-xl px-4 py-3"
-                                  style={{
-                                    border: '1px solid var(--prism-border-card)',
-                                    background: 'var(--prism-card)',
-                                  }}
+                                  className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/[0.08] bg-white/[0.025] px-4 py-3"
                                 >
                                   <div className="min-w-0 space-y-1">
                                     <div className="flex flex-wrap items-center gap-2">
-                                      <span
-                                        className="rounded px-2 py-0.5 text-[11px] font-mono font-semibold"
-                                        style={{ background: 'rgba(0,223,129,0.12)', color: '#00df81' }}
-                                      >
+                                      <span className="rounded-md bg-[#30d158]/15 px-2 py-0.5 text-[11px] font-medium text-[#30d158] tabular-nums">
                                         Step {cp.step}
                                       </span>
-                                      <span className="text-xs font-mono font-semibold text-white">
+                                      <span className="text-xs font-medium text-white">
                                         {cp.last_node}
                                       </span>
                                       {cp.next?.length > 0 && (
-                                        <span className="text-[11px] font-mono" style={{ color: 'var(--prism-muted)' }}>
-                                          → next: {cp.next.join(', ')}
-                                        </span>
-                                      )}
-                                      {cp.tab_mode && (
-                                        <span className="rounded px-1.5 py-0.5 text-[10px] font-mono bg-white/5 text-white/60">
-                                          {cp.tab_mode}
+                                        <span className="text-[11px] text-white/45">
+                                          → {cp.next.join(', ')}
                                         </span>
                                       )}
                                     </div>
-                                    <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono text-white/45">
-                                      <span>id: {cp.checkpoint_id.slice(0, 12)}</span>
-                                      {cp.has_plan && <span className="text-[#00df81]/80">• plan</span>}
-                                      {cp.has_out_a && <span className="text-[#00df81]/80">• Agent-A</span>}
-                                      {cp.has_out_b && <span className="text-[#00df81]/80">• Agent-B</span>}
-                                      {cp.has_out_c && <span className="text-[#00df81]/80">• Agent-C</span>}
-                                      {cp.has_final && <span className="text-[#00df81]/80">• final</span>}
+                                    <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-white/40">
+                                      {cp.has_plan && <span>Plan</span>}
+                                      {cp.has_out_a && <span>· Agent-A</span>}
+                                      {cp.has_out_b && <span>· Agent-B</span>}
+                                      {cp.has_out_c && <span>· Agent-C</span>}
+                                      {cp.has_final && <span>· Final</span>}
                                     </div>
                                   </div>
                                   <button
@@ -2782,15 +2938,10 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
                                       resumingId === selectedAgent.id ||
                                       ['initialising', 'planning', 'running'].includes(selectedAgent.status)
                                     }
-                                    className="inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-mono font-semibold transition-colors disabled:opacity-40"
-                                    style={{
-                                      border: '1px solid var(--prism-border-card)',
-                                      background: 'rgba(255,255,255,0.04)',
-                                      color: '#fff',
-                                    }}
+                                    className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/[0.1] bg-white/[0.05] px-3 text-xs font-medium text-white transition-colors hover:bg-white/[0.1] disabled:opacity-40 cursor-pointer"
                                   >
                                     <RotateCcw className="size-3" />
-                                    Replay from here
+                                    Replay
                                   </button>
                                 </div>
                               ))}
@@ -2806,18 +2957,10 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
 
         {/* ═══════ SETTINGS VIEW: EXTENSIVE MCP HUB ═══════ */}
         <div className={`h-full min-h-0 overflow-y-auto p-4 flex flex-col gap-3.5 ${activeView === 'settings' ? 'flex' : 'hidden'}`}>
-          {/* Top Row: Primary 5 MCP Server Cards (Figma, Google Drive, Gmail, GitHub, Filesystem) */}
+          {/* Top Row: Primary 5 MCP Servers */}
           <div className="flex-shrink-0">
             <div className="mb-2.5 flex items-center justify-between">
-              <div>
-                <h3 className="text-sm font-semibold text-slate-100">MCP Servers</h3>
-                <p className="text-xs text-slate-400">
-                  Select a provider to inspect tools or attach credentials.
-                </p>
-              </div>
-              <span className="hidden sm:inline font-mono text-[11px] text-slate-500">
-                5 providers
-              </span>
+              <h3 className="text-sm font-semibold text-white/95">MCP Servers</h3>
             </div>
 
             {/* 5 Server Cards Grid */}
@@ -2838,10 +2981,10 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
                       }
                     }}
                     className={cn(
-                      'group relative flex flex-col justify-between rounded-xl border p-3 cursor-pointer transition-colors select-none',
+                      'group relative flex flex-col justify-between rounded-xl border p-3 cursor-pointer transition-all select-none active:scale-[0.985]',
                       isSelected
-                        ? 'border-[#00df81]/50 bg-[#00df81]/[0.05]'
-                        : 'border-white/[0.07] bg-white/[0.02] hover:border-white/15 hover:bg-white/[0.04]'
+                        ? 'border-white/[0.18] bg-white/[0.08] shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]'
+                        : 'border-white/[0.07] bg-white/[0.025] hover:border-white/[0.14] hover:bg-white/[0.04]'
                     )}
                   >
                     <div className="flex items-start justify-between gap-2">
@@ -2850,29 +2993,26 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
                           {renderMcpServerIcon(server.id, 'size-4')}
                         </div>
                         <div className="min-w-0 flex-1">
-                          <div className="text-xs font-semibold text-slate-100 truncate">
+                          <div className="text-xs font-semibold text-white/95 truncate">
                             {server.displayName}
                           </div>
-                          <div className="text-[11px] text-slate-500 truncate">
+                          <div className="text-[11px] text-white/45 truncate">
                             {server.subtitle}
                           </div>
                         </div>
                       </div>
                       <span
                         className={cn(
-                          'rounded-full px-1.5 py-0.5 font-mono text-[10px] flex-shrink-0',
-                          configured ? 'text-[#00df81]' : 'text-amber-400'
+                          'size-2 rounded-full mt-1 flex-shrink-0',
+                          configured ? 'bg-[#30d158]' : 'bg-amber-400/80'
                         )}
-                      >
-                        {configured ? (server.isBuiltIn ? 'Active' : 'Ready') : 'Setup'}
-                      </span>
+                        title={configured ? 'Connected' : 'Setup required'}
+                      />
                     </div>
 
-                    <div className="mt-3 flex items-center justify-between border-t border-white/[0.05] pt-2 text-[11px] text-slate-500">
-                      <span className="font-mono">{server.tools.length} tools</span>
-                      <span className={isSelected ? 'text-[#00df81]' : 'text-slate-400 group-hover:text-slate-200'}>
-                        {isSelected ? 'Selected' : 'Configure'}
-                      </span>
+                    <div className="mt-2.5 flex items-center justify-between text-[11px] text-white/40 tabular-nums">
+                      <span>{server.tools.length} tools</span>
+                      <span>{configured ? (server.isBuiltIn ? 'Active' : 'Ready') : 'Setup'}</span>
                     </div>
                   </div>
                 );
@@ -2943,9 +3083,9 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
                       }}
                     >
                       <KeyRound className="size-6 text-white/20" />
-                      <p className="font-semibold text-white/70">No MCP tokens configured yet</p>
+                      <p className="font-medium text-white/70">No tokens configured</p>
                       <p className="text-[11px] text-white/40 max-w-xs">
-                        Select one of the 5 servers above (Figma, Google Drive, Gmail, GitHub, Filesystem) or enter your API credentials on the right.
+                        Select a provider above to add credentials.
                       </p>
                     </div>
                   )}
@@ -2967,11 +3107,12 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
                             handleSelectMcpToken(token);
                           }
                         }}
-                        className={`layer-row cursor-pointer transition-all ${active ? 'highlighted' : ''}`}
-                        style={{
-                          background: active ? 'rgba(0, 223, 129, 0.08)' : undefined,
-                          borderColor: active ? 'rgba(0, 223, 129, 0.4)' : undefined,
-                        }}
+                        className={cn(
+                          'rounded-xl border px-3 py-2.5 cursor-pointer transition-colors',
+                          active
+                            ? 'border-white/[0.18] bg-white/[0.08]'
+                            : 'border-white/[0.07] bg-white/[0.02] hover:border-white/[0.12] hover:bg-white/[0.04]'
+                        )}
                       >
                         <div className="flex items-center justify-between gap-2.5">
                           <div className="flex items-center gap-2.5 min-w-0 flex-1">
@@ -3056,77 +3197,22 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
                   })}
                 </div>
               </div>
-
-              {/* Chat sessions card */}
-              {chatSessions && chatSessions.length > 0 && (
-                <div
-                  className="rounded-xl p-3 flex flex-col max-h-[170px]"
-                  style={{ border: '1px solid var(--prism-border-card)', background: 'var(--prism-card)' }}
-                >
-                  <h4 className="text-xs font-semibold text-white mb-2 flex-shrink-0">Chat Sessions ({chatSessions.length})</h4>
-                  <div className="space-y-1.5 overflow-y-auto pr-1 flex-1 min-h-0">
-                    {chatSessions.map((session) => (
-                      <div
-                        key={session.id}
-                        role="button"
-                        tabIndex={0}
-                        onClick={() => {
-                          setActiveSessionId(session.id);
-                          localStorage.setItem(ACTIVE_SWARM_CHAT_KEY, session.id);
-                          setActiveView('runs');
-                        }}
-                        className={`layer-row !p-1.5 cursor-pointer ${activeSessionId === session.id ? 'highlighted' : ''}`}
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="truncate text-xs font-semibold flex-1" style={{ color: 'rgba(255,255,255,0.85)' }}>
-                            {session.title}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              deleteChatSession(session.id);
-                            }}
-                            className="text-white/30 hover:text-red-400 p-1"
-                            aria-label="Delete chat"
-                          >
-                            <Trash2 className="size-3" />
-                          </button>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
             </div>
 
             {/* Right Column: Configure MCP Server Form (5 cols) */}
-            <div
-              className="lg:col-span-5 flex flex-col justify-between rounded-xl p-3.5 min-h-0"
-              style={{ border: '1px solid var(--prism-border-card)', background: 'var(--prism-card)' }}
-            >
+            <div className="lg:col-span-5 flex flex-col justify-between rounded-xl border border-white/[0.08] bg-white/[0.02] p-3.5 min-h-0">
               <div>
                 {/* Server Header with Brand Logo */}
-                <div className="mb-3 flex items-start justify-between gap-2 border-b border-white/[0.06] pb-3">
+                <div className="mb-3 flex items-start justify-between gap-2 border-b border-white/[0.07] pb-3">
                   <div className="flex items-center gap-2.5 min-w-0">
-                    <div
-                      className="flex size-9 items-center justify-center rounded-lg flex-shrink-0"
-                      style={{
-                        background: 'rgba(255, 255, 255, 0.06)',
-                        border: '1px solid rgba(255, 255, 255, 0.1)',
-                        boxShadow: `0 0 12px ${currentServerMeta.glowColor}`,
-                      }}
-                    >
+                    <div className="flex size-9 items-center justify-center rounded-xl border border-white/[0.08] bg-white/[0.04] flex-shrink-0">
                       {renderMcpServerIcon(currentServerMeta.id, 'size-5')}
                     </div>
                     <div className="min-w-0">
-                      <h4 className="text-sm font-bold text-white flex items-center gap-1.5">
-                        <span>{currentServerMeta.displayName} MCP</span>
-                        <span className="text-[9px] font-mono px-1.5 py-0.2 rounded bg-white/10 text-white/70">
-                          {currentServerMeta.badgeText}
-                        </span>
+                      <h4 className="text-sm font-semibold text-white">
+                        {currentServerMeta.displayName}
                       </h4>
-                      <p className="text-[11px] text-white/50 truncate">
+                      <p className="text-[11px] text-white/45 truncate">
                         {currentServerMeta.subtitle}
                       </p>
                     </div>
@@ -3433,36 +3519,26 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
                     </>
                   )}
 
-                  {/* Filesystem Special: Built-in local workspace reminder */}
+                  {/* Filesystem Special */}
                   {selectedMcpServer === 'filesystem' && (
-                    <div
-                      className="rounded-xl p-2.5 text-[11px] leading-relaxed"
-                      style={{
-                        border: '1px solid rgba(0, 223, 129, 0.2)',
-                        background: 'rgba(0, 223, 129, 0.05)',
-                        color: 'rgba(255, 255, 255, 0.8)',
-                      }}
-                    >
-                      <div className="font-semibold text-emerald-400 flex items-center gap-1 mb-0.5">
-                        <CheckCircle2 className="size-3.5" /> Workspace Sandboxing Active
-                      </div>
-                      Local files in the current repository are already accessible by default. Use this field if you want to explicitly restrict or whitelist custom directory paths.
+                    <div className="rounded-xl border border-white/[0.08] bg-white/[0.025] p-3 text-[11.5px] leading-relaxed text-white/65">
+                      Repository files are accessible by default. Add paths above to restrict access.
                     </div>
                   )}
 
                   {/* Collapsible Tool Capabilities */}
-                  <div className="border-t border-white/[0.05] pt-2">
+                  <div className="border-t border-white/[0.07] pt-2.5">
                     <button
                       type="button"
                       onClick={() => setShowToolsDrawer(!showToolsDrawer)}
-                      className="flex w-full items-center justify-between text-[11px] text-white/50 hover:text-white transition-colors"
+                      className="flex w-full items-center justify-between text-xs text-white/60 hover:text-white transition-colors cursor-pointer"
                     >
                       <span className="flex items-center gap-1.5 font-medium">
-                        <Layers className="size-3 text-emerald-400" />
-                        Capabilities ({currentServerMeta.tools.length} Tools)
+                        <Layers className="size-3.5 text-[#30d158]" />
+                        Tools ({currentServerMeta.tools.length})
                       </span>
-                      <span className="font-mono text-[10px] text-white/40">
-                        {showToolsDrawer ? 'Collapse ▲' : 'Inspect ▼'}
+                      <span className="text-[11px] text-white/40">
+                        {showToolsDrawer ? 'Hide' : 'Show'}
                       </span>
                     </button>
 
@@ -3471,19 +3547,12 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
                         {currentServerMeta.tools.map((t) => (
                           <div
                             key={t.name}
-                            className="rounded-lg p-2 text-[10px]"
-                            style={{
-                              background: 'var(--prism-board)',
-                              border: '1px solid rgba(255,255,255,0.04)',
-                            }}
+                            className="rounded-xl border border-white/[0.06] bg-white/[0.02] p-2.5 text-[11px]"
                           >
-                            <div className="font-mono font-bold text-emerald-400 truncate">
+                            <div className="font-mono font-medium text-[#30d158] truncate">
                               {t.name}
                             </div>
-                            <div className="text-white/50 mt-0.5 truncate">{t.description}</div>
-                            <div className="mt-1 font-mono text-[9px] text-white/30 truncate">
-                              Example: {t.example}
-                            </div>
+                            <div className="text-white/55 mt-0.5 truncate">{t.description}</div>
                           </div>
                         ))}
                       </div>
@@ -3523,20 +3592,6 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
                     </GradientButton>
                   )}
                 </form>
-              </div>
-
-              {/* Security Footer Note */}
-              <div
-                className="p-2.5 rounded-lg border text-xs mt-3 flex items-start gap-2"
-                style={{ background: 'var(--prism-board)', borderColor: 'rgba(255,255,255,0.05)' }}
-              >
-                <ShieldCheck className="size-4 text-emerald-400 flex-shrink-0 mt-0.5" />
-                <div>
-                  <p className="font-semibold text-white/80 text-[11px] mb-0.5">Local Workspace Security</p>
-                  <p className="text-[10px] leading-relaxed text-white/40">
-                    Tokens are written directly to your local <code>tools .env</code> file and never sent to external servers or telemetry.
-                  </p>
-                </div>
               </div>
             </div>
           </div>
@@ -3653,6 +3708,215 @@ export function AgentSwarm({ onClose }: AgentSwarmProps) {
               >
                 Delete Chat
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ── Hidden File Input for Custom SKILL.md Upload ── */}
+      <input
+        ref={skillFileInputRef}
+        type="file"
+        accept=".md,.markdown,.txt"
+        multiple
+        className="hidden"
+        onChange={(e) => handleSkillFileUpload(e.target.files)}
+      />
+
+      {/* ── Agent Skills Manager Dialog ── */}
+      {showSkillsModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          style={{ background: 'rgba(0,0,0,0.68)', backdropFilter: 'blur(8px)' }}
+          onClick={() => setShowSkillsModal(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Agent Skills"
+            className="flex max-h-[82vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-white/[0.1] bg-[#0b1018] shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Header */}
+            <div className="flex items-start justify-between gap-3 border-b border-white/[0.07] px-5 py-4">
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  <BookOpen className="size-4 text-[#00df81]" />
+                  <h3 className="text-sm font-semibold text-white">Agent Skills</h3>
+                  <span className="rounded-full bg-white/[0.06] px-2 py-0.5 font-mono text-[10px] text-slate-300">
+                    {swarmSkills.length} loaded
+                  </span>
+                </div>
+                <p className="mt-1 text-xs text-white/50">
+                  Matched skills load automatically; workers read full instructions on demand.
+                </p>
+              </div>
+              <div className="flex items-center gap-2 flex-shrink-0">
+                <button
+                  type="button"
+                  onClick={() => skillFileInputRef.current?.click()}
+                  disabled={uploadingSkill}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[#00df81] px-3 text-xs font-semibold text-[#06190e] transition-opacity hover:opacity-90 disabled:opacity-50 cursor-pointer"
+                >
+                  <Upload className="size-3.5" />
+                  {uploadingSkill ? 'Uploading…' : 'Add SKILL.md'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowSkillsModal(false)}
+                  className="rounded-lg p-1.5 text-slate-400 transition-colors hover:bg-white/[0.06] hover:text-white cursor-pointer"
+                  aria-label="Close skills dialog"
+                >
+                  <X className="size-4" />
+                </button>
+              </div>
+            </div>
+
+            {/* Body */}
+            <div className="flex-1 overflow-y-auto p-5 space-y-5">
+              <div className="flex items-center justify-between rounded-xl border border-white/[0.08] bg-white/[0.025] px-3.5 py-2.5">
+                <div className="min-w-0">
+                  <p className="text-xs font-medium text-white/95">
+                    {selectedSkills.length === 0
+                      ? 'Auto-match'
+                      : `${selectedSkills.length} pinned`}
+                  </p>
+                  <p className="text-[11px] text-white/45">
+                    Select skills to pin them to the next run.
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 flex-shrink-0">
+                  {selectedSkills.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setSelectedSkills([])}
+                      className="rounded-md px-2.5 py-1 text-[11px] font-medium text-slate-300 hover:bg-white/[0.07] hover:text-white transition-colors cursor-pointer"
+                    >
+                      Reset to Auto
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={refreshSkills}
+                    disabled={skillsLoading}
+                    className="rounded-md p-1.5 text-slate-400 hover:bg-white/[0.07] hover:text-white transition-colors cursor-pointer"
+                    title="Refresh skills"
+                  >
+                    <RefreshCw className={cn('size-3.5', skillsLoading && 'animate-spin')} />
+                  </button>
+                </div>
+              </div>
+
+              {(['custom', 'builtin'] as const).map((group) => {
+                const items = swarmSkills.filter((s) => s.source === group);
+                if (group === 'custom' && items.length === 0) {
+                  return (
+                    <div key={group} className="space-y-2">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                          Custom Skills
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => skillFileInputRef.current?.click()}
+                        className="flex w-full items-center justify-center gap-2 rounded-xl border border-dashed border-white/[0.12] bg-white/[0.015] py-5 text-xs text-slate-400 transition-colors hover:border-[#00df81]/40 hover:text-slate-200 cursor-pointer"
+                      >
+                        <FileText className="size-4 text-[#00df81]" />
+                        <span>Upload a custom <span className="font-mono text-slate-200">.md</span> or <span className="font-mono text-slate-200">SKILL.md</span> file from your computer</span>
+                      </button>
+                    </div>
+                  );
+                }
+                if (items.length === 0) return null;
+                return (
+                  <div key={group} className="space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                        {group === 'custom' ? 'Custom Skills' : 'Built-in Skills'}
+                      </span>
+                      <span className="font-mono text-[10px] text-slate-500">{items.length}</span>
+                    </div>
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                      {items.map((skill) => {
+                        const isPinned = selectedSkills.includes(skill.id);
+                        const isExpanded = expandedSkillPreviewId === skill.id;
+                        return (
+                          <div
+                            key={skill.id}
+                            className={cn(
+                              'rounded-xl border p-3 transition-colors',
+                              isPinned
+                                ? 'border-[#00df81]/45 bg-[#00df81]/[0.06]'
+                                : 'border-white/[0.07] bg-white/[0.02] hover:border-white/[0.14]',
+                            )}
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <button
+                                type="button"
+                                onClick={() => toggleSkillSelection(skill.id)}
+                                className="min-w-0 flex-1 text-left cursor-pointer"
+                              >
+                                <div className="flex items-center gap-1.5">
+                                  <span
+                                    className={cn(
+                                      'inline-flex size-3.5 items-center justify-center rounded border flex-none',
+                                      isPinned
+                                        ? 'border-[#00df81] bg-[#00df81] text-[#06190e]'
+                                        : 'border-white/20 bg-transparent',
+                                    )}
+                                  >
+                                    {isPinned && <Check className="size-2.5 stroke-[3]" />}
+                                  </span>
+                                  <span className="truncate text-xs font-semibold text-white">
+                                    {skill.name}
+                                  </span>
+                                  <span className="rounded bg-white/[0.06] px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
+                                    {skill.category}
+                                  </span>
+                                </div>
+                                <p className="mt-1.5 line-clamp-2 text-[11px] leading-relaxed text-slate-400">
+                                  {skill.description || 'Workflow skill instructions'}
+                                </p>
+                              </button>
+                              <div className="flex items-center gap-1 flex-shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setExpandedSkillPreviewId((prev) =>
+                                      prev === skill.id ? null : skill.id,
+                                    )
+                                  }
+                                  className="rounded p-1 text-slate-500 hover:bg-white/[0.06] hover:text-slate-200 transition-colors cursor-pointer"
+                                  title="Preview skill excerpt"
+                                >
+                                  <Eye className="size-3.5" />
+                                </button>
+                                {skill.source === 'custom' && (
+                                  <button
+                                    type="button"
+                                    disabled={deletingSkillId === skill.id}
+                                    onClick={() => handleDeleteCustomSkill(skill.id)}
+                                    className="rounded p-1 text-white/45 hover:bg-red-500/15 hover:text-red-400 transition-colors cursor-pointer"
+                                    title="Delete custom skill"
+                                  >
+                                    <Trash2 className="size-3.5" />
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                            {isExpanded && skill.preview && (
+                              <pre className="mt-2.5 max-h-28 overflow-y-auto whitespace-pre-wrap rounded-lg border border-white/[0.06] bg-black/40 p-2 font-mono text-[10px] leading-relaxed text-slate-300">
+                                {skill.preview}
+                              </pre>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           </div>
         </div>

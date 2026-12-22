@@ -4,14 +4,8 @@
  */
 'use client';
 
-/**
- * components/AgentCard.tsx
- * ────────────────────────
- * A compact card that displays one Hive agent's status, controls, and metadata.
- * Styled with PrismSpace High-Voltage design system.
- */
-
 import { useState } from 'react';
+import { RotateCcw, X } from 'lucide-react';
 import {
   SwarmAgent,
   AgentStatus,
@@ -23,10 +17,7 @@ import {
   deleteAgent,
 } from '@/lib/agent-swarm-client';
 import { getStoredApiKey } from '@/lib/byok-storage';
-
-import { AgentOrb } from '@/components/AgentOrb';
-import ShaderRevealTransition from '@/components/ui/smoothui/shader-reveal-transition';
-import { StatefulButton } from '@/components/ui/stateful-button';
+import { cn } from '@/lib/utils';
 
 interface AgentCardProps {
   agent: SwarmAgent;
@@ -35,38 +26,50 @@ interface AgentCardProps {
   onRefresh: () => void;
 }
 
-const STATUS_ICONS: Record<AgentStatus, string> = {
-  initialising: '⚡',
-  planning: '🧠',
-  running: '⚙️',
-  awaiting_approval: '⏸️',
-  completed: '✅',
-  failed: '❌',
-  cancelled: '🛑',
-};
+function formatModelShortName(model: string): string {
+  const leaf = model.split('/').pop() || model;
+  return leaf
+    .replace(/-instruct$/i, '')
+    .replace(/-latest$/i, '')
+    .replace(/-a\d+b$/i, '')
+    .replace(/nemotron-3\.5-lightning-30b/i, 'Nemotron 3.5')
+    .replace(/nemotron-3\.5-super-vl-120b/i, 'Nemotron VL')
+    .replace(/nemotron-3\.5-bolt-e4b/i, 'Nemotron Bolt')
+    .replace(/gpt-oss-120b/i, 'GPT-OSS 120B')
+    .replace(/gpt-oss-20b/i, 'GPT-OSS 20B');
+}
 
-function StatusPulse({ status }: { status: AgentStatus }) {
+function formatResultPreview(raw: string): string {
+  const trimmed = raw.trim();
+  const codeMatch = trimmed.match(/Error code:\s*(\d+)/i);
+  const msgMatch = trimmed.match(/['"]message['"]\s*:\s*['"]([^'"]+)['"]/i);
+  if (msgMatch) {
+    return codeMatch ? `Error ${codeMatch[1]} · ${msgMatch[1]}` : msgMatch[1];
+  }
+  if (codeMatch) {
+    return `Request failed (${codeMatch[1]})`;
+  }
+  return trimmed.replace(/^#+\s*/, '').replace(/[`*_]/g, '');
+}
+
+function StatusDot({ status }: { status: AgentStatus }) {
   const isActive = ['initialising', 'planning', 'running'].includes(status);
   const isPaused = status === 'awaiting_approval';
-  const color = STATUS_COLORS[status] || '#00df81';
+  const color = STATUS_COLORS[status] || '#30d158';
 
   return (
-    <span
-      className="inline-block w-2 h-2 rounded-full mr-2 flex-shrink-0"
-      style={{
-        backgroundColor: color,
-        boxShadow: isActive
-          ? `0 0 8px ${color}`
-          : isPaused
-          ? `0 0 10px ${color}`
-          : 'none',
-        animation: isActive
-          ? 'pulse 1.2s ease-in-out infinite'
-          : isPaused
-          ? 'pulse 0.8s ease-in-out infinite'
-          : 'none',
-      }}
-    />
+    <span className="relative flex size-2 flex-shrink-0 items-center justify-center">
+      {(isActive || isPaused) && (
+        <span
+          className="absolute inset-0 rounded-full animate-ping opacity-60"
+          style={{ backgroundColor: color }}
+        />
+      )}
+      <span
+        className="relative size-2 rounded-full"
+        style={{ backgroundColor: color }}
+      />
+    </span>
   );
 }
 
@@ -110,146 +113,139 @@ export function AgentCard({ agent, isSelected, onSelect, onRefresh }: AgentCardP
     try {
       await deleteAgent(agent.id);
       onRefresh();
+    } catch (err) {
+      console.error('Failed to delete agent:', err);
+      onRefresh();
     } finally {
       setDeleting(false);
     }
   };
 
-  const elapsed = Math.round(
-    (new Date().getTime() - new Date(agent.created_at).getTime()) / 1000,
+  const elapsed = Math.max(
+    0,
+    Math.round((Date.now() - new Date(agent.created_at).getTime()) / 1000),
   );
   const elapsedStr =
     elapsed < 60
-      ? `${elapsed}s ago`
+      ? `${elapsed}s`
       : elapsed < 3600
-      ? `${Math.floor(elapsed / 60)}m ago`
-      : `${Math.floor(elapsed / 3600)}h ago`;
+      ? `${Math.floor(elapsed / 60)}m`
+      : elapsed < 86400
+      ? `${Math.floor(elapsed / 3600)}h`
+      : `${Math.floor(elapsed / 86400)}d`;
 
-  const statusColor = STATUS_COLORS[agent.status] || '#00df81';
+  const statusColor = STATUS_COLORS[agent.status] || '#30d158';
   const statusLabel = STATUS_LABELS[agent.status] || agent.status;
-  const statusIcon = STATUS_ICONS[agent.status] || '•';
   const terminal = isTerminal(agent.status);
   const isRunning = ['initialising', 'planning', 'running'].includes(agent.status);
+  const canResume =
+    agent.status === 'failed' ||
+    agent.status === 'cancelled' ||
+    (agent.resumable && !isRunning && agent.status !== 'awaiting_approval');
 
   return (
-    <ShaderRevealTransition
-      variant="zoom"
-      transitionKey={`${agent.id}-${isRunning ? 'running' : 'idle'}`}
-      duration={750}
-      className="rounded-[12px]"
+    <div
+      role="button"
+      tabIndex={0}
+      onClick={onSelect}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          onSelect();
+        }
+      }}
+      className={cn(
+        'group relative cursor-pointer rounded-xl px-3 py-2.5 transition-all duration-150 select-none active:scale-[0.985]',
+        isSelected
+          ? 'bg-white/[0.09] shadow-[inset_0_1px_0_rgba(255,255,255,0.08)] ring-1 ring-white/[0.12]'
+          : 'bg-transparent hover:bg-white/[0.04]',
+      )}
     >
-      <div
-        onClick={onSelect}
-        className={`layer-row relative cursor-pointer overflow-hidden transition-all duration-200 ${
-          isSelected ? 'highlighted' : ''
-        }`}
-        style={{
-          background: isSelected ? 'var(--prism-card-active)' : 'var(--prism-card)',
-          borderColor: isSelected ? statusColor : 'var(--prism-border-card)',
-          boxShadow: isSelected ? `0 0 20px rgba(0, 223, 129, 0.14), inset 0 0 12px rgba(0, 223, 129, 0.05)` : undefined,
-        }}
-      >
-        {/* Header row */}
-        <div className="flex items-start justify-between gap-3 mb-2">
-          <div className="flex items-center gap-2.5 min-w-0 flex-1">
-            <AgentOrb provider={agent.provider} seed={agent.id} size="28px" className="flex-shrink-0" />
-            <div className="min-w-0 flex-1">
-              <p
-                className="text-white text-sm font-medium truncate font-sans"
-                title={agent.objective}
-              >
-                {agent.objective}
-              </p>
-              <p className="text-white/40 text-xs mt-0.5 font-mono">
-                {agent.id.slice(0, 8)}… · {elapsedStr}
-              </p>
-            </div>
-          </div>
-
-          {/* Delete button (terminal states) */}
-          {terminal && (
-            <button
-              onClick={handleDelete}
-              disabled={deleting}
-              title="Remove agent"
-              className="text-white/30 hover:text-red-400 active:scale-75 transition-all text-xs p-1 flex-shrink-0 rounded hover:bg-white/5"
-            >
-              {deleting ? '…' : '✕'}
-            </button>
+      {/* Top row: Status dot + Title + Delete */}
+      <div className="flex items-center gap-2.5">
+        <StatusDot status={agent.status} />
+        <p
+          className={cn(
+            'min-w-0 flex-1 truncate text-[13px] font-medium tracking-[-0.01em]',
+            isSelected ? 'text-white' : 'text-white/90',
           )}
-        </div>
-
-        {/* Status row */}
-        <div className="flex items-center gap-1.5 pt-1">
-          <StatusPulse status={agent.status} />
-          <span
-            className="text-[11px] font-mono font-medium"
-            style={{ color: statusColor }}
+          title={agent.objective}
+        >
+          {agent.objective}
+        </p>
+        {terminal && (
+          <button
+            type="button"
+            onClick={handleDelete}
+            disabled={deleting}
+            aria-label="Remove run"
+            className="flex size-5 flex-shrink-0 items-center justify-center rounded-md text-white/30 opacity-0 transition-all hover:bg-white/[0.08] hover:text-white/80 group-hover:opacity-100 focus-visible:opacity-100 cursor-pointer"
           >
-            {statusIcon} {statusLabel}
-          </span>
-          {(agent.status === 'failed' || agent.status === 'cancelled' || (agent.resumable && !isRunning && agent.status !== 'awaiting_approval')) && (
-            <button
-              type="button"
-              onClick={handleResume}
-              disabled={resuming}
-              className="ml-2 px-2 py-0.5 rounded-md text-[10px] font-mono font-semibold bg-[#00df81]/15 text-[#00df81] border border-[#00df81]/35 hover:bg-[#00df81]/25 transition-colors disabled:opacity-50"
-              title="Resume from last saved LangGraph checkpoint"
-            >
-              {resuming ? 'Resuming...' : '↻ Resume'}
-            </button>
-          )}
-          <span className="text-white/30 text-[11px] ml-auto font-mono">
-            {agent.provider}/{agent.model}
-          </span>
-        </div>
-
-        {/* HITL approval buttons */}
-        {agent.status === 'awaiting_approval' && (
-          <>
-            {agent.pending_approval && (
-              <div className="mt-3 rounded-md px-2 py-1 text-[10px] font-mono text-amber-200" style={{ background: 'rgba(251,191,36,0.08)', border: '1px solid rgba(251,191,36,0.2)' }}>
-                Approval required: {agent.pending_approval.tool}
-              </div>
-            )}
-            <div className="flex gap-2 mt-2 pt-2" style={{ borderTop: '1px solid var(--prism-border-card)' }}>
-              <StatefulButton
-              onClick={(e) => handleApprove(true, e)}
-              loading={approving}
-              disabled={approving}
-              className="flex-1 py-1.5 rounded-lg text-[11px] font-mono font-bold tracking-wider uppercase transition-all"
-              style={{
-                background: 'rgba(0, 223, 129, 0.15)',
-                border: '1px solid rgba(0, 223, 129, 0.4)',
-                color: 'var(--prism-primary)',
-              }}
-            >
-              ✓ Approve
-              </StatefulButton>
-              <StatefulButton
-              onClick={(e) => handleApprove(false, e)}
-              loading={approving}
-              disabled={approving}
-              className="flex-1 py-1.5 rounded-lg text-[11px] font-mono font-bold tracking-wider uppercase transition-all"
-              style={{
-                background: 'rgba(248, 113, 113, 0.12)',
-                border: '1px solid rgba(248, 113, 113, 0.35)',
-                color: '#fca5a5',
-              }}
-            >
-              ✕ Reject
-              </StatefulButton>
-            </div>
-          </>
-        )}
-
-        {/* Result preview */}
-        {agent.result && terminal && (
-          <p className="text-white/50 text-xs mt-2 truncate font-mono bg-black/20 px-2 py-1 rounded">
-            {agent.result}
-          </p>
+            <X className="size-3" />
+          </button>
         )}
       </div>
-    </ShaderRevealTransition>
+
+      {/* Metadata row */}
+      <div className="mt-1 flex items-center gap-1.5 pl-[18px] text-[11px] tabular-nums">
+        <span className="font-medium" style={{ color: statusColor }}>
+          {statusLabel}
+        </span>
+        <span className="text-white/25">·</span>
+        <span className="truncate text-white/45">
+          {formatModelShortName(agent.model)}
+        </span>
+        <span className="text-white/25">·</span>
+        <span className="flex-shrink-0 text-white/40">{elapsedStr}</span>
+
+        {canResume && (
+          <button
+            type="button"
+            onClick={handleResume}
+            disabled={resuming}
+            className="ml-auto inline-flex flex-shrink-0 items-center gap-1 rounded-full bg-[#30d158]/15 px-2 py-0.5 text-[10.5px] font-medium text-[#30d158] transition-colors hover:bg-[#30d158]/25 active:scale-95 disabled:opacity-50 cursor-pointer"
+          >
+            <RotateCcw className="size-2.5" />
+            {resuming ? 'Resuming…' : 'Resume'}
+          </button>
+        )}
+      </div>
+
+      {/* HITL approval actions */}
+      {agent.status === 'awaiting_approval' && (
+        <div className="mt-2 pl-[18px]">
+          {agent.pending_approval && (
+            <p className="mb-2 truncate text-[11px] text-amber-300/90">
+              Approve {agent.pending_approval.tool}
+            </p>
+          )}
+          <div className="flex gap-1.5">
+            <button
+              type="button"
+              onClick={(e) => handleApprove(true, e)}
+              disabled={approving}
+              className="flex-1 rounded-lg bg-[#30d158] py-1 text-[11px] font-semibold text-black transition-opacity hover:opacity-90 active:scale-[0.97] disabled:opacity-50 cursor-pointer"
+            >
+              Approve
+            </button>
+            <button
+              type="button"
+              onClick={(e) => handleApprove(false, e)}
+              disabled={approving}
+              className="flex-1 rounded-lg bg-white/[0.08] py-1 text-[11px] font-medium text-white/80 transition-colors hover:bg-white/[0.14] active:scale-[0.97] disabled:opacity-50 cursor-pointer"
+            >
+              Reject
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Concise single-line preview */}
+      {agent.result && terminal && (
+        <p className="mt-1 truncate pl-[18px] text-[11px] text-white/40">
+          {formatResultPreview(agent.result)}
+        </p>
+      )}
+    </div>
   );
 }

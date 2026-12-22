@@ -247,15 +247,15 @@ export function PanelManager({ activePanel, onClose }: PanelManagerProps) {
               exit={variants.exit}
             >
               <div
-                className="pointer-events-auto relative flex flex-col w-full rounded-2xl overflow-hidden shadow-2xl border"
+                className="pointer-events-auto relative flex flex-col w-full rounded-2xl overflow-hidden shadow-2xl border backdrop-blur-2xl"
                 style={{
                   maxWidth: config.maxWidth || '1600px',
                   width: '98vw',
                   height: config.maxHeight || '95vh',
                   maxHeight: '96vh',
-                  background: `rgba(9, 12, 18, ${Math.max(0.92, opacity / 100)})`,
-                  borderColor: 'var(--prism-border-card)',
-                  boxShadow: '0 24px 80px rgba(0, 0, 0, 0.85), 0 0 0 1px rgba(0, 223, 129, 0.1)',
+                  background: `rgba(18, 20, 26, ${Math.max(0.86, opacity / 100)})`,
+                  borderColor: 'rgba(255, 255, 255, 0.12)',
+                  boxShadow: '0 24px 80px rgba(0, 0, 0, 0.78), inset 0 1px 0 rgba(255, 255, 255, 0.08)',
                 }}
                 onClick={(e) => e.stopPropagation()}
               >

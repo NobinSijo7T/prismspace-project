@@ -129,18 +129,20 @@ export function MainContainer() {
       </motion.div>
 
       {/* Wayfinding cue for Dev Space below the fold */}
-      <motion.button
-        type="button"
-        onClick={scrollToDevSpace}
-        aria-label="Scroll to Dev Space tools"
-        className="obsidian-glass fixed bottom-5 left-1/2 -translate-x-1/2 z-[90] hidden sm:inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full text-[11px] font-mono font-semibold text-slate-300 hover:text-[#00df81] hover:border-[#00df81]/40 transition-colors cursor-pointer active:scale-95"
-        initial={{ opacity: 0, y: 10 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ delay: 0.45, duration: 0.35, ease: [0.16, 1, 0.3, 1] }}
-      >
-        <span>dev space</span>
-        <span aria-hidden="true" className="text-[#00df81]">↓</span>
-      </motion.button>
+      <div className="pointer-events-none fixed inset-x-0 bottom-5 z-[90] hidden justify-center sm:flex">
+        <motion.button
+          type="button"
+          onClick={scrollToDevSpace}
+          aria-label="Scroll to Dev Space tools"
+          className="obsidian-glass pointer-events-auto inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full text-[11px] font-mono font-semibold text-slate-300 hover:text-[#00df81] hover:border-[#00df81]/40 transition-colors cursor-pointer active:scale-95"
+          initial={{ opacity: 0, y: 10 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ delay: 0.45, duration: 0.35, ease: [0.16, 1, 0.3, 1] }}
+        >
+          <span>dev space</span>
+          <span aria-hidden="true" className="text-[#00df81]">↓</span>
+        </motion.button>
+      </div>
     </main>
   );
 }

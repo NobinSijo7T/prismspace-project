@@ -18,7 +18,7 @@
  */
 
 import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
-import { motion, AnimatePresence } from 'motion/react';
+import { motion } from 'motion/react';
 import { AgentOrb } from './AgentOrb';
 import {
   BYOK_PROVIDERS,
@@ -540,17 +540,15 @@ export function SearchBar({ onAgentSubmit }: SearchBarProps) {
         transition={{ duration: 0.2 }}
       >
         {/* Engine selector (search mode) / Agent icon (agent mode) */}
-        <AnimatePresence mode="wait">
-          {mode === 'search' ? (
-            <motion.div
-              key="search-engine"
-              className="relative flex-shrink-0"
-              ref={dropdownRef}
-              initial={{ opacity: 0, x: -10 }}
-              animate={{ opacity: 1, x: 0 }}
-              exit={{ opacity: 0, x: -10 }}
-              transition={{ duration: 0.2 }}
-            >
+        {mode === 'search' ? (
+          <motion.div
+            key="search-engine"
+            className="relative flex-shrink-0"
+            ref={dropdownRef}
+            initial={{ opacity: 0, x: -8 }}
+            animate={{ opacity: 1, x: 0 }}
+            transition={{ duration: 0.18 }}
+          >
               <button
                 onClick={handleToggleDropdown}
                 title={`Search engine: ${activeEngine.name} (Click or press 1-6 to change)`}
@@ -585,9 +583,8 @@ export function SearchBar({ onAgentSubmit }: SearchBarProps) {
               </button>
 
               {/* 2-Column HUD Popover */}
-              <AnimatePresence>
-                {dropdownOpen && (
-                  <motion.div
+              {dropdownOpen && (
+                <motion.div
                     role="listbox"
                     aria-labelledby="engine-selector-btn"
                     data-translucent="true"
@@ -733,17 +730,15 @@ export function SearchBar({ onAgentSubmit }: SearchBarProps) {
                     </div>
                   </motion.div>
                 )}
-              </AnimatePresence>
             </motion.div>
           ) : (
             <motion.div
               key="agent-model-selector"
               className="relative flex-shrink-0"
               ref={modelDropdownRef}
-              initial={{ opacity: 0, x: -10 }}
+              initial={{ opacity: 0, x: -8 }}
               animate={{ opacity: 1, x: 0 }}
-              exit={{ opacity: 0, x: -10 }}
-              transition={{ duration: 0.2 }}
+              transition={{ duration: 0.18 }}
             >
               <button
                 id="swarm-model-selector-btn"
@@ -809,9 +804,8 @@ export function SearchBar({ onAgentSubmit }: SearchBarProps) {
               </button>
 
               {/* Swarm Model Selector Popover */}
-              <AnimatePresence>
-                {modelDropdownOpen && (
-                  <motion.div
+              {modelDropdownOpen && (
+                <motion.div
                     role="listbox"
                     aria-labelledby="swarm-model-selector-btn"
                     data-translucent="true"
@@ -1020,10 +1014,8 @@ export function SearchBar({ onAgentSubmit }: SearchBarProps) {
                     </div>
                   </motion.div>
                 )}
-              </AnimatePresence>
             </motion.div>
           )}
-        </AnimatePresence>
 
         {/* Text input */}
         <input
@@ -1093,27 +1085,24 @@ export function SearchBar({ onAgentSubmit }: SearchBarProps) {
       </motion.div>
 
       {/* ── Agent mode hint ───────────────────────────────────────────────── */}
-      <AnimatePresence>
-        {mode === 'agent' && (
-          <motion.div
-            className="flex items-center justify-center gap-2 text-[11px] font-mono font-[500]"
-            style={{ color: 'rgba(0, 223, 129, 0.7)' }}
-            initial={{ opacity: 0, y: 6 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: 6 }}
-            transition={{ duration: 0.25 }}
+      {mode === 'agent' && (
+        <motion.div
+          className="flex items-center justify-center gap-2 text-[11px] font-mono font-[500]"
+          style={{ color: 'rgba(0, 223, 129, 0.7)' }}
+          initial={{ opacity: 0, y: 6 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.22 }}
+        >
+          <span>↳ Routing to {activeModelSpec.name} ({activeProviderConfig.name})</span>
+          <button
+            type="button"
+            onClick={() => setShowByokModal(true)}
+            className="text-[10px] text-white/40 hover:text-[#00df81] underline underline-offset-2 transition-colors cursor-pointer"
           >
-            <span>↳ Routing to {activeModelSpec.name} ({activeProviderConfig.name})</span>
-            <button
-              type="button"
-              onClick={() => setShowByokModal(true)}
-              className="text-[10px] text-white/40 hover:text-[#00df81] underline underline-offset-2 transition-colors cursor-pointer"
-            >
-              Configure Keys
-            </button>
-          </motion.div>
-        )}
-      </AnimatePresence>
+            Configure Keys
+          </button>
+        </motion.div>
+      )}
 
       <ByokModal
         isOpen={showByokModal}

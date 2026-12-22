@@ -290,24 +290,44 @@ class SwarmGraphState(TypedDict, total=False):
     error: Optional[str]
 
 
+def _needs_browser_fetch(objective: str) -> bool:
+    import re
+
+    text = (objective or "").strip()
+    if not text:
+        return False
+    return bool(
+        re.search(
+            r"(https?://|www\.|\b("
+            r"browser|playwright|scrape|crawl|duckduckgo|browse|open\s+site|visit\s+site|"
+            r"fetch\s+(?:live|from|data|info|information|web|online|latest|current|news|prices?|weather)|"
+            r"look\s*up\s+(?:online|on\s+the\s+web)|search\s+(?:the\s+web|online|internet|google)|"
+            r"live\s+(?:price|weather|news|stock|data)|latest\s+(?:news|version|release|stats|prices?)|"
+            r"gmail|google\s*drive|gdocs|gsheets|google\s*calendar|calendar|email|inbox|"
+            r"github\s*repo|pull\s*request|pdf|excel|xlsx|spreadsheet|workbook|invoice"
+            r")\b)",
+            text,
+            re.IGNORECASE,
+        )
+    )
+
+
 def _is_coding_task(objective: str) -> bool:
     import re
 
     text = (objective or "").strip()
     if not text:
         return False
-    has_explicit_url_or_web_tool = bool(
-        re.search(
-            r"(https?://|www\.|\b(browser|playwright|scrape|crawl|duckduckgo|browse|gmail|google\s*drive|gdocs|gsheets|google\s*calendar|calendar|email|inbox|github\s*repo|pull\s*request|open\s+site|visit\s+site)\b)",
-            text,
-            re.IGNORECASE,
-        )
-    )
-    if has_explicit_url_or_web_tool:
+    if _needs_browser_fetch(text):
         return False
     return bool(
         re.search(
-            r"\b(react|next\.?js|html|css|tailwind|landing\s*page|web\s*app|webapp|website|page|component|frontend|ui|ux|design|create|build|code|tsx|jsx|typescript|javascript|dashboard|portfolio|app)\b",
+            r"\b("
+            r"react(?:\.?js)?|next\.?js|html|css|tailwind|landing\s*page|web\s*app|webapp|website|"
+            r"page|component|frontend|ui|ux|design|create|build|code|tsx|jsx|typescript|javascript|"
+            r"dashboard|portfolio|app|python|java|c\+\+|cpp|c#|golang|rust|program|script|algorithm|"
+            r"calculator|cli|sort|sorting|tree|graph|matrix|factorial|fibonacci|prime|game|function|class"
+            r")\b|\b(?:in|using|with)\s+c\b",
             text,
             re.IGNORECASE,
         )
@@ -322,7 +342,7 @@ def _needs_tools(objective: str) -> bool:
 
     return bool(
         re.search(
-            r"\b(http|https|www\.|browser|playwright|navigate|click|scrape|crawl|screenshot|extract|search|file|read|write|git|github|figma|gmail|sql|sqlite|memory|terminal|run|check|inspect)\b",
+            r"\b(http|https|www\.|browser|playwright|navigate|click|scrape|crawl|screenshot|extract|search|file|read|write|git|github|figma|gmail|sql|sqlite|memory|terminal|run|check|inspect|pdf|excel|xlsx|spreadsheet|workbook|invoice)\b",
             objective or "",
             re.IGNORECASE,
         )
@@ -361,36 +381,9 @@ def build_swarm_graph(
         on_status_fn(agent_id, "planning", "plan_node", None)
 
         existing_plan = state.get("semantic_plan")
-        coding_mode = _is_coding_task(objective)
         if existing_plan and existing_plan.get("assignments"):
             plan = existing_plan
             log_fn(agent_id, "[LANGGRAPH] Restored semantic plan from checkpoint")
-        elif coding_mode:
-            roles = ["Architect", "Builder", "Reviewer"]
-            subtasks = [
-                f"Design the architecture, visual system, palette, typography, and component structure for: {objective}",
-                f"Write complete, production-ready code files (including standalone runnable index.html + React components) for: {objective}",
-                f"Review visual craft, responsiveness, accessibility, and output the complete final code files for: {objective}",
-            ]
-            plan = {
-                "tab_mode": "code_workspace",
-                "reason": "Code & UI design objective — routing to Code Workspace agents without browser search.",
-                "urls": [],
-                "clauses": [objective],
-                "assignments": [
-                    {
-                        "worker": f"Agent-{chr(65 + i)}",
-                        "role": roles[i],
-                        "subtask": subtasks[i],
-                        "target_url": None,
-                        "tab_id": "code-workspace",
-                        "tab_label": f"Workspace · {roles[i]}",
-                    }
-                    for i in range(max(1, min(3, max_agents)))
-                ],
-                "semantic_model": {"backend": "code_workspace_router", "index_vectors": 0},
-            }
-            log_fn(agent_id, "💻 Code & design objective detected — assigning Architect / Builder / Reviewer directly to Code Workspace (Playwright browser skipped)")
         else:
             log_fn(agent_id, f"Compiling LangGraph execution DAG for: <<{objective}>>")
             plan = await asyncio.to_thread(plan_fn, objective, max_agents)
@@ -400,6 +393,32 @@ def build_swarm_graph(
                 f"🧭 Semantic Model ({sem_meta.get('backend', 'faiss')}, "
                 f"{sem_meta.get('index_vectors', 0)} vectors) → mode={plan.get('tab_mode')} | {plan.get('reason', '')}",
             )
+            if plan.get("tab_mode") != "code_workspace" and _is_coding_task(objective):
+                prog_kind = plan.get("program_kind") or "code"
+                roles = ["Architect", "Builder", "Tester & Reviewer"]
+                subtasks = [
+                    f"Design architecture, clean file structure, edge cases, and tests for: {objective}",
+                    f"Write complete, clean, runnable code files with filepath comments for: {objective}",
+                    f"Test and verify the program solely inside Code Workspace (`workspace_run`) and output final files for: {objective}",
+                ]
+                plan = {
+                    **plan,
+                    "tab_mode": "code_workspace",
+                    "program_kind": prog_kind,
+                    "reason": "Code/program objective detected with no external fetch needed — routing to Code Workspace without browser.",
+                    "assignments": [
+                        {
+                            "worker": f"Agent-{chr(65 + i)}",
+                            "role": roles[i],
+                            "subtask": subtasks[i],
+                            "target_url": None,
+                            "tab_id": "code-workspace",
+                            "tab_label": f"Workspace · {roles[i]}",
+                        }
+                        for i in range(max(1, min(3, max_agents)))
+                    ],
+                }
+                log_fn(agent_id, "💻 Code Workspace mode active — Browser skipped; all agents operate solely inside Code Workspace")
 
         tab_mode = plan.get("tab_mode", "separate_tabs")
         tab_reason = plan.get("reason", "")
@@ -593,9 +612,9 @@ def build_swarm_graph(
                 worker="Agent-A",
                 role_title="Architect" if coding_mode else "Navigator",
                 role_instructions=(
-                    "You are the Lead UI & System Architect for the built-in PrismSpace Code Workspace. "
-                    "Design the visual direction, layout hierarchy, typography, palette, component structure, and copy directly. "
-                    "Do NOT open Playwright browser (`browser_*`) or search DuckDuckGo."
+                    "You are the Software Architect working STRICTLY inside the isolated PrismSpace Code Workspace. "
+                    "Use `workspace_write_file` to save a concise `PLAN.md` (file structure, components, edge cases, and checks to run). "
+                    "Do NOT dump raw source code in your final response, do NOT use `browser_*` tools, and do NOT write to the host filesystem."
                     if coding_mode
                     else (
                         "You own Browser Tab 1 (`Agent-A`). Work independently in your own isolated browser tab. "
@@ -608,7 +627,7 @@ def build_swarm_graph(
                 worker_objective=(
                     f"Primary Objective: {state['objective']}\n"
                     f"Your Assigned Subtask (Agent-A · Architect): {subtask_a}\n\n"
-                    "Produce a concise, concrete architecture & UI design blueprint for the Code Workspace Builder. Do not invoke any browser tools."
+                    "Save a concise architecture & check plan to `PLAN.md` via `workspace_write_file`, then briefly confirm what files should be built."
                     if coding_mode
                     else (
                         f"Primary Objective: {state['objective']}{url_a_hint}\n"
@@ -617,7 +636,7 @@ def build_swarm_graph(
                     )
                 ),
                 worker_index=0,
-                max_iterations=1 if coding_mode else 5,
+                max_iterations=3 if coding_mode else 5,
                 max_correction_attempts=0 if coding_mode else req_tools,
             )
             save_partial_output(agent_id, "out_a", res_a)
@@ -632,11 +651,11 @@ def build_swarm_graph(
                 worker="Agent-B",
                 role_title="Builder" if coding_mode else "Analyst",
                 role_instructions=(
-                    "You are the Lead Frontend Builder for the built-in PrismSpace Code Workspace. "
-                    "Write complete, clean, working code in fenced code blocks with filepath comments on the first line: "
-                    "e.g. ```tsx\n// filepath: src/App.tsx\n...``` and ALWAYS include a standalone runnable ```html\n<!-- filepath: index.html -->\n...``` "
-                    "that renders immediately inside an iframe preview (using React 18 UMD + Babel or Tailwind CDN / crisp custom CSS). "
-                    "Do NOT use `browser_*` tools and do NOT write files to the host filesystem."
+                    "You are the Lead Builder working STRICTLY inside the isolated PrismSpace Code Workspace. "
+                    "Create ALL project files directly inside the Workspace using `workspace_write_file` (one tool call per file, e.g. `index.html`, `styles.css`, `app.js`, `main.py`, `main.c`, `Main.java`). "
+                    "After writing files, call `workspace_run` to run checks/tests and fix any errors immediately. "
+                    "Do NOT dump raw source code into your final reply — finish with a short list of files created and check status. "
+                    "Do NOT use `browser_*` tools or host filesystem tools."
                     if coding_mode
                     else (
                         "You own Browser Tab 2 (`Agent-B`). Work concurrently in your own isolated browser tab. "
@@ -647,7 +666,7 @@ def build_swarm_graph(
                 worker_objective=(
                     f"Primary Objective: {state['objective']}\n"
                     f"Your Assigned Subtask (Agent-B · Builder): {subtask_b}\n\n"
-                    "Implement complete, high-craft code files (including standalone runnable `index.html` and React `src/App.tsx`) for Code Workspace."
+                    "Create all runnable files inside the Workspace via `workspace_write_file`, verify them with `workspace_run`, and reply briefly with what you built."
                     if coding_mode
                     else (
                         f"Primary Objective: {state['objective']}{url_b_hint}\n"
@@ -656,8 +675,8 @@ def build_swarm_graph(
                     )
                 ),
                 worker_index=1,
-                max_iterations=1 if coding_mode else 5,
-                max_correction_attempts=0 if coding_mode else req_tools,
+                max_iterations=8 if coding_mode else 5,
+                max_correction_attempts=1 if coding_mode else req_tools,
             )
             save_partial_output(agent_id, "out_b", res_b)
             return res_b
@@ -722,24 +741,25 @@ def build_swarm_graph(
             out_c = await run_worker_fn(
                 agent_id,
                 worker="Agent-C",
-                role_title="Reviewer",
+                role_title="Tester",
                 role_instructions=(
-                    "You are the Design & Code Reviewer for PrismSpace Code Workspace. "
-                    "Synthesize Agent-A's design direction and Agent-B's implementation into complete, polished, ready-to-preview files. "
-                    "Emit complete fenced code blocks with first-line filepath comments (`<!-- filepath: index.html -->`, `// filepath: src/App.tsx`). "
-                    "Ensure `index.html` is standalone runnable in an iframe preview (using React 18 UMD + Babel or clean HTML/CSS/Tailwind). "
-                    "Do NOT use Playwright or browser tools."
+                    "You are the Tester & Debugger working STRICTLY inside the isolated PrismSpace Code Workspace. "
+                    "Step 1: Call `workspace_list_files` to inspect every file created. "
+                    "Step 2: Call `workspace_run` (e.g. `{\"command\": \"check index.html\"}` or `{\"entry_file\": \"main.py\"}`) to run real checks, compile, or execute tests. "
+                    "Step 3: If any error, missing reference, or syntax bug appears, read the file with `workspace_read_file`, fix it with `workspace_write_file`, and re-run `workspace_run` until it passes. "
+                    "Final message: concise summary of files verified, checks run, and bugs fixed — do NOT dump full source code. "
+                    "Do NOT use `browser_*` tools or host filesystem tools."
                 ),
                 worker_objective=(
                     f"Primary Objective: {state['objective']}\n"
-                    f"Your Assigned Subtask (Agent-C · Reviewer): {subtask_c}\n\n"
-                    f"## Agent-A (Architect) Design\n{out_a[:2500]}\n\n"
-                    f"## Agent-B (Builder) Code\n{out_b[:6000]}\n\n"
-                    f"Review for visual craft, responsive layout, clean contrast, and zero broken imports, then output the complete final code files.{retry_note}"
+                    f"Your Assigned Subtask (Agent-C · Tester): {subtask_c}\n\n"
+                    f"## Agent-A Notes\n{out_a[:1200]}\n\n"
+                    f"## Agent-B Summary\n{out_b[:1200]}\n\n"
+                    f"Inspect the workspace files, run checks/commands via `workspace_run`, debug and fix any errors directly in the workspace via `workspace_write_file`, then return a concise summary.{retry_note}"
                 ),
                 worker_index=2,
-                max_iterations=1,
-                max_correction_attempts=0,
+                max_iterations=8,
+                max_correction_attempts=1,
             )
             return {
                 "out_c": out_c,

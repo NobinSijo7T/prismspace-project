@@ -68,9 +68,9 @@ export const BYOK_PROVIDERS: ByokProviderConfig[] = [
     color: '#76B900',
     models: [
       { id: 'nvidia/nemotron-3.5-lightning-30b-a3b', name: 'Nemotron 3.5 30B', badge: 'Thinking', recommended: true, description: 'NVIDIA hybrid thinking architecture with reasoning budget' },
-      { id: 'meta/llama-3.3-70b-instruct', name: 'Meta LLaMA 3.3 70B NIM', badge: 'High Perf', description: 'TensorRT-optimized LLaMA 3.3 inference' },
-      { id: 'meta/llama-3.1-70b-instruct', name: 'Meta LLaMA 3.1 70B NIM', badge: 'Standard', description: 'Reliable generalist model for swarm nodes' },
-      { id: 'deepseek-ai/deepseek-r1', name: 'DeepSeek R1 NIM', badge: 'CoT Reasoning', description: 'DeepSeek-R1 full reasoning pipeline on NVIDIA infrastructure' },
+      { id: 'nvidia/nemotron-3.5-super-vl-120b-a12b', name: 'Nemotron 3.5 Super 120B', badge: 'High Perf', description: 'High-capacity NVIDIA NIM flagship model' },
+      { id: 'nvidia/nemotron-3.5-bolt-e4b', name: 'Nemotron 3.5 Bolt', badge: 'Ultra-Fast', description: 'Low-latency NVIDIA NIM verifier and utility model' },
+      { id: 'qwen/qwen4-35b-a3b', name: 'Qwen 4 35B A3B NIM', badge: 'Balanced', description: 'Strong reasoning and code generation on NVIDIA NIM' },
     ],
   },
   {
@@ -259,7 +259,7 @@ export function getProviderForModel(modelId: string): ByokProviderId {
   if (m.startsWith('openrouter/')) return 'openrouter';
 
   // 3. Known vendor-specific prefixes
-  if (m.startsWith('nvidia/') || m.includes('nemotron')) return 'nvidia';
+  if (m.startsWith('nvidia/') || m.includes('nemotron') || m === 'qwen/qwen4-35b-a3b') return 'nvidia';
   if (m.startsWith('openai/') || m.startsWith('gpt-') || m.startsWith('o1') || m.startsWith('o3')) return 'openai';
   if (m.startsWith('claude-') || (m.includes('anthropic') && !m.includes('/'))) return 'anthropic';
   if (m.startsWith('gemini-') || (m.includes('google') && !m.includes('/'))) return 'google';

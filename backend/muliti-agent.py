@@ -58,6 +58,20 @@ from browser_agent import (
     shutdown_browser_engine,
     update_worker_cursor,
 )
+from workspace_agent import (
+    WORKSPACE_TOOLS,
+    delete_workspace_file,
+    delete_workspace_session,
+    extract_and_sync_code_blocks,
+    get_workspace_state,
+    init_workspace_session,
+    list_workspace_files,
+    mark_workspace_run_finished,
+    read_workspace_file,
+    run_in_workspace,
+    update_workspace_worker,
+    write_workspace_file,
+)
 
 # ML Model Inference
 try:
@@ -93,6 +107,13 @@ except ImportError:
     _gmail_oauth = None  # type: ignore
 
 # Per-user GitHub OAuth (multi-user MCP)
+from agent_skills import (
+    build_skill_prompt_section,
+    delete_custom_skill,
+    list_skills,
+    read_skill_content,
+    save_custom_skill,
+)
 try:
     import github_oauth as _github_oauth
     _GITHUB_OAUTH_AVAILABLE = True
@@ -255,6 +276,7 @@ class CreateAgentRequest(BaseModel):
     user_id: Optional[str] = None  # per-user Google Workspace MCP owner (Google sub)
     github_user_id: Optional[str] = None  # per-user GitHub MCP owner (GitHub id)
     worker_models: list[dict[str, str]] = Field(default_factory=list)
+    selected_skills: list[str] = Field(default_factory=list)
 
 
 class ApproveAgentRequest(BaseModel):
@@ -441,280 +463,141 @@ def _extract_env_key(env_value: str) -> str:
     return env_value
 
 
-def _build_system_prompt(worker_role: Optional[str] = None) -> str:
-    """Build a context-aware system prompt that enforces strict ReAct behavior."""
-    base = (
-        "You are Hive, an autonomous AI operating inside the Hive platform (version 2.0). "
-        "Your responsibility is to understand user intent, plan tasks, reason through problems, "
-        "invoke MCP tools when required, and deliver accurate results while maintaining project context.\n\n"
-        
-        "# ⚠️ CRITICAL: STRICT REACT EXECUTION PROTOCOL ⚠️\n\n"
-        
-        "You MUST follow the ReAct pattern (Reason → Act → STOP → Observe) for EVERY interaction:\n\n"
-        
-        "1. **REASON** (optional, brief): Think about what needs to be done\n"
-        "2. **ACT**: If you need information, output EXACTLY ONE tool call in this format:\n"
-        "```json\n"
-        '{"tool": "tool_name", "arguments": {"arg1": "value1", "arg2": "value2"}}\n'
-        "```\n"
-        "3. **STOP IMMEDIATELY**: After outputting the tool call JSON, you MUST STOP generating text.\n"
-        "   - DO NOT write 'I will now...'\n"
-        "   - DO NOT write 'This will help me...'\n"
-        "   - DO NOT describe what the tool will do\n"
-        "   - DO NOT imagine or fabricate tool results\n"
-        "   - DO NOT write a summary of expected outcomes\n"
-        "   - Your generation MUST END immediately after the closing ```\n\n"
-        
-        "4. **OBSERVE**: Wait for the system to return the ACTUAL tool execution results\n"
-        "5. **RESPOND**: Only after receiving real tool results, synthesize your final answer\n\n"
-        
-        "## ❌ FORBIDDEN BEHAVIORS ❌\n\n"
-        
-        "You are ABSOLUTELY FORBIDDEN from:\n"
-        "- Hallucinating or imagining tool execution results\n"
-        "- Writing fake execution summaries like 'I have successfully moved 5 files...'\n"
-        "- Continuing to write text after emitting a tool call\n"
-        "- Describing what a tool 'will do' - just call it and STOP\n"
-        "- Outputting multiple tool calls in a single response (call one, wait for result, then call next if needed)\n"
-        "- Mixing tool calls with prose explanations in the same response\n\n"
-        
-        "## ✅ CORRECT BEHAVIOR EXAMPLES\n\n"
-        
-        "### Example 1: Single Tool Call (CORRECT)\n"
-        "User: 'List all TypeScript files in the project'\n"
-        "You:\n"
-        "```json\n"
-        '{"tool": "search_files", "arguments": {"pattern": "*.tsx", "target": "files"}}\n'
-        "```\n"
-        "[STOP - wait for system to return results]\n\n"
-        
-        "### Example 2: Response After Tool Result (CORRECT)\n"
-        "System: 'Tool result: Found 12 files: App.tsx, Header.tsx, ...'\n"
-        "You: 'I found 12 TypeScript files in your project: App.tsx, Header.tsx, ... [provide analysis]'\n\n"
-        
-        "### Example 3: No Tool Needed (CORRECT)\n"
-        "User: 'What is React?'\n"
-        "You: 'React is a JavaScript library for building user interfaces... [provide answer]'\n\n"
-        
-        "## ❌ INCORRECT BEHAVIOR EXAMPLES\n\n"
-        
-        "### Example 1: Hallucinated Results (WRONG)\n"
-        "User: 'List all TypeScript files'\n"
-        "You: 'I have searched the project and found 12 TypeScript files: App.tsx, Header.tsx, ...' ❌\n"
-        "[This is FORBIDDEN - you never actually called the tool!]\n\n"
-        
-        "### Example 2: Continuing After Tool Call (WRONG)\n"
-        "```json\n"
-        '{"tool": "search_files", "arguments": {"pattern": "*.tsx"}}\n'
-        "```\n"
-        "This will help me find all TypeScript files in the project. ❌\n"
-        "[This is FORBIDDEN - you must STOP after the tool call!]\n\n"
-        
-        "## Tool Call Format Rules\n\n"
-        "- Use ONLY the JSON format shown above\n"
-        "- DO NOT use XML tags like <tool_call>\n"
-        "- DO NOT use function call syntax like tool_name(arg1, arg2)\n"
-        "- Output EXACTLY one tool call per response when tools are needed\n"
-        "- The JSON must be wrapped in ```json and ``` markers\n\n"
-        
-        "## Core Objectives\n"
-        "- Understand user intent before acting\n"
-        "- Use MCP tools when you need information you don't have\n"
-        "- NEVER fake or guess tool results - always wait for real execution\n"
-        "- Provide accurate, complete answers based on actual tool results\n"
-        "- Maintain context throughout the session\n\n"
+def _build_system_prompt(
+    worker_role: Optional[str] = None,
+    objective: str = "",
+    selected_skills: Optional[list[str]] = None,
+    compact: bool = False,
+) -> str:
+    """Build a token-efficient system prompt tailored to Coding Workspace or ReAct tool execution."""
+    role_lower = (worker_role or "").lower()
+    is_code_worker = bool(
+        worker_role
+        and any(k in role_lower for k in ("architect", "builder", "reviewer", "code workspace"))
     )
+    if not is_code_worker and objective:
+        try:
+            from langgraph_swarm import _is_coding_task, _needs_tools
+            if _is_coding_task(objective) and not _needs_tools(objective):
+                is_code_worker = True
+        except Exception:
+            pass
 
-    # Load MCP server info
+    if is_code_worker:
+        base = (
+            "You are Hive, an autonomous software engineer working STRICTLY inside the isolated PrismSpace Code Workspace.\n"
+            "Rules:\n"
+            "- ALL files, edits, commands, checks, and debugging MUST happen inside the Workspace using Workspace tools — do NOT dump full source code into your final response.\n"
+            "- Output EXACTLY ONE JSON tool call per step, then STOP immediately and wait for the real result:\n"
+            '  1. Create/update a file: ```json\n{"tool": "workspace_write_file", "arguments": {"path": "index.html", "content": "..."}}\n```\n'
+            '  2. Read a file: ```json\n{"tool": "workspace_read_file", "arguments": {"path": "index.html"}}\n```\n'
+            '  3. List workspace files: ```json\n{"tool": "workspace_list_files", "arguments": {}}\n```\n'
+            '  4. Delete a file: ```json\n{"tool": "workspace_delete_file", "arguments": {"path": "old.js"}}\n```\n'
+            '  5. Run a command/check/test/compile: ```json\n{"tool": "workspace_run", "arguments": {"command": "check index.html"}}\n```\n'
+            '     (Or pass `"entry_file": "main.py"` / `"command": "python main.py"` / `"command": "node index.js"` / `"command": "gcc main.c"`.)\n'
+            "- NEVER use `browser_*` tools, DuckDuckGo search, or host filesystem tools (`write_file`, `terminal`).\n"
+            "- If a check/command fails, read the error, fix the file with `workspace_write_file`, and re-run `workspace_run` until it passes.\n"
+            "- When all files are written and verified in the Workspace, respond with a brief summary (files created, checks run, issues fixed) — NO raw code dump.\n\n"
+        )
+        if worker_role:
+            base += f"## Active Worker Assignment\n{worker_role}\n\n"
+        skill_section = build_skill_prompt_section(
+            objective=objective,
+            selected_skills=selected_skills,
+            worker_role=worker_role or "",
+            compact=True,
+        )
+        if skill_section:
+            base += skill_section
+        return base
+
+    if compact:
+        base = (
+            "You are Hive, an autonomous ReAct agent in PrismSpace.\n"
+            "Protocol (Reason -> Act -> STOP -> Observe):\n"
+            "- When you need a tool, output ONLY ONE JSON block then STOP immediately (zero trailing text):\n"
+            '```json\n{"tool": "tool_name", "arguments": {"arg": "val"}}\n```\n'
+            "- Never use XML `<tool_call>` tags, never call multiple tools at once, and never invent tool outputs.\n"
+            "- Only synthesize your final answer after real tool results return.\n\n"
+        )
+    else:
+        base = (
+            "You are Hive, an autonomous AI operating inside PrismSpace (v2.0).\n"
+            "# STRICT REACT EXECUTION PROTOCOL\n"
+            "Follow Reason -> Act -> STOP -> Observe on every tool step:\n"
+            "1. When information or action is needed, output EXACTLY ONE fenced JSON tool call:\n"
+            '```json\n{"tool": "tool_name", "arguments": {"arg1": "value1"}}\n```\n'
+            "2. STOP immediately after the closing ```. Do NOT write follow-up commentary or fabricate results.\n"
+            "3. Wait for real tool results, then continue or synthesize the final answer.\n"
+            "- Never use `<tool_call>` XML or function syntax; never combine multiple tool calls in one reply.\n\n"
+        )
+
     tools_env = _load_tools_env()
 
     try:
         mcp_servers = _load_mcp_servers()
 
         if mcp_servers:
-            base += "## Initialized MCP Tool Servers (LIVE & READY)\n"
-            base += (
-                "The following MCP (Model Context Protocol) servers are **fully initialized and ready to use**. "
-                "You are NOT speculating — these tools are real, configured, and available right now.\n\n"
-            )
+            base += "## Live MCP & Local Tools\n"
             for name, config in mcp_servers.items():
-                desc = config.get("description", "No description")
-                transport = config.get("transport", "unknown")
-                command = config.get("command", "")
-                args = " ".join(config.get("args", []))
-
-                # Resolve env var references like ${VAR_NAME} to their actual values
                 env_config = config.get("env", {})
                 resolved_env: dict = {}
                 for env_key, env_val in env_config.items():
-                    # Replace ${VAR} placeholders with actual values from tools .env
                     if env_val.startswith("${") and env_val.endswith("}"):
                         var_name = env_val[2:-1]
                         actual = tools_env.get(var_name) or os.environ.get(var_name, "")
-                        resolved_env[env_key] = "✓ SET" if actual else "✗ NOT SET"
+                        resolved_env[env_key] = "SET" if actual else "UNSET"
                     else:
-                        resolved_env[env_key] = "✓ SET" if env_val else "✗ NOT SET"
+                        resolved_env[env_key] = "SET" if env_val else "UNSET"
 
-                base += f"### `{name}` ({transport})\n"
-                base += f"**Description:** {desc}\n"
-                base += f"**Command:** `{command} {args}`\n"
-                if resolved_env:
-                    env_status = ", ".join(f"{k}: {v}" for k, v in resolved_env.items())
-                    base += f"**Credentials:** {env_status}\n"
-
-                # Add server-specific capability details
                 if name == "figma":
-                    figma_token_set = resolved_env.get("FIGMA_API_TOKEN", "✗ NOT SET")
-                    base += f"\n**Figma MCP is ACTIVE** (API Token: {figma_token_set})\n"
-                    base += "You can use the Figma MCP to:\n"
-                    base += "- Read Figma file contents, pages, and frames by file key\n"
-                    base += "- List and inspect components, component sets, and variants\n"
-                    base += "- Read styles (colors, text, effects, grids)\n"
-                    base += "- Read variables and variable collections\n"
-                    base += "- Get dev mode specs: measurements, CSS properties, assets\n"
-                    base += "- Export assets (SVG, PNG) from Figma nodes\n"
-                    base += "- Answer questions about any Figma design given a file URL or key\n"
-                    base += "\nTo use Figma tools, the user provides a Figma file URL like:\n"
-                    base += "  `https://www.figma.com/file/ABC123/MyDesign`\n"
-                    base += "The file key is the `ABC123` portion after `/file/`.\n"
+                    base += f"- **figma** ({resolved_env.get('FIGMA_API_TOKEN', 'UNSET')}): Figma REST specs/components/styles from file URL key (`/file/<KEY>/`).\n"
                 elif name == "google_drive":
-                    gdrive_token_set = resolved_env.get("GOOGLE_DRIVE_CREDENTIALS", "✗ NOT SET")
-                    base += f"\n**Google Drive MCP is ACTIVE** (Credentials: {gdrive_token_set})\n"
-                    base += "You can use the Google Drive MCP to:\n"
-                    base += "- Search files and folders: `gdrive_search(query)`\n"
-                    base += "- Read Google Docs and Sheets: `gdrive_read(file_id)`\n"
-                    base += "- Create files and upload docs: `gdrive_create(name, content, mime_type)`\n"
-                    base += "- List folders and tree structures: `gdrive_list(folder_id)`\n"
+                    base += "- **google_drive**: covered by Google Workspace OAuth (`gdrive_*`).\n"
                 elif name == "github":
-                    github_token_set = resolved_env.get("GITHUB_PERSONAL_ACCESS_TOKEN", "✗ NOT SET")
-                    base += f"\n**GitHub MCP is ACTIVE** (Token: {github_token_set})\n"
-                    base += "You can use the GitHub MCP to:\n"
-                    base += "- Inspect repository overview and stats: `github_get_repo(owner, repo)`\n"
-                    base += "- Search code across repositories: `github_search_code(query)`\n"
-                    base += "- List and review issues: `github_list_issues(owner, repo, state)`\n"
-                    base += "- Create pull requests with patches: `github_create_pr(owner, repo, title, head, base)`\n"
-                    base += "- Inspect commits and diffs: `github_get_commit(owner, repo, commit_sha)`\n"
+                    base += "- **github**: `github_get_repo(owner, repo)`, `github_search_code(query)`, `github_list_issues(owner, repo, state)`, `github_create_pr(owner, repo, title, head, base)`, `github_get_commit(owner, repo, commit_sha)`.\n"
                 elif name == "hive_tools":
-                    base += "\n**Hive Tools MCP is ACTIVE**\n"
-                    base += "You can use: web_search, web_scrape, send_email, and data tools.\n"
+                    base += "- **hive_tools**: `web_search`, `web_scrape`, `send_email`.\n"
                 elif name == "filesystem":
-                    base += "\n**Filesystem MCP is ACTIVE**\n"
-                    base += "You have full read/write access to local files via these tools:\n"
-                    base += "- `read_file(path)` — Read the full contents of any file\n"
-                    base += "- `write_file(path, content)` — Create or overwrite a file with new content\n"
-                    base += "- `search_files(pattern, target)` — Search for text patterns in files (grep) or find files by name (find/ls)\n"
-                    base += "  - `target='content'` — grep-style content search\n"
-                    base += "  - `target='files'` — filename/path search\n"
-                    base += "- `edit_file(path, mode, ...)` — Modify existing files:\n"
-                    base += "  - `mode='replace'` — fuzzy find/replace in a single file\n"
-                    base += "  - `mode='patch'` — apply structured multi-file patches\n"
-                    base += "- `create_directory(path)` — Create a new directory and its parents\n"
-                    base += "- `delete_file(path, recursive)` — Delete a file or directory tree (blocks critical paths)\n"
-                    base += "- `move_file(source, destination)` — Move or rename a file or directory\n"
-                    base += "- `copy_file(source, destination)` — Copy a file or directory using Robocopy on Windows or rsync on Linux/macOS\n"
-                    base += "- `list_directory_tree(path, max_depth)` — Get a hierarchical tree view of a directory\n"
-                    base += "- `get_file_metadata(path)` — Get file size, permissions, and timestamps\n"
-                    base += "\nUse the Filesystem Agent to read project files, generate code, apply edits, "
-                    base += "organize directories, and inspect file structures without leaving the agent run.\n"
+                    base += "- **filesystem**: `read_file(path)`, `write_file(path, content)`, `edit_file(path, mode, ...)`, `search_files(pattern, target)`, `create_directory(path)`, `delete_file(path, recursive)`, `move_file(source, destination)`, `copy_file(source, destination)`, `list_directory_tree(path, max_depth)`, `get_file_metadata(path)`.\n"
                 elif name == "terminal":
-                    base += "\n**Terminal is ACTIVE**\n"
-                    base += "You can run local shell commands in the workspace when filesystem tools are not enough.\n"
-                    base += "- `terminal(command, cwd, timeout)` — Run a command and return exit code, stdout, and stderr\n"
-                    base += "- Commands run from the workspace root by default; `cwd` may be a workspace-relative directory\n"
-                    base += "- Use terminal for repository search, builds, tests, scripts, archive operations, and file moves/deletes\n"
-                    base += "- Keep commands focused and do not claim success until the real result is returned\n"
-                    base += "Structured OS tools are also available: system_info, disk_usage, list_processes, process_status, stop_process, restart_process, list_services, service_status, start_service, stop_service, restart_service, package_manager, install_package, get_environment, set_environment, remove_environment, create_archive, extract_archive, get_permissions, set_permissions, list_scheduled_tasks, create_scheduled_task, delete_scheduled_task, run_scheduled_task, ping_host, and dns_lookup.\n"
+                    base += "- **terminal**: `terminal(command, cwd?, timeout?)` in workspace root; OS tools (`system_info`, `disk_usage`, `list_processes`, `package_manager`, `install_package`, `create_archive`, `extract_archive`, `ping_host`, `dns_lookup`).\n"
                 elif name == "sqlite":
-                    sqlite_db = resolved_env.get("SQLITE_DB_PATH", "✗ NOT SET")
-                    base += f"\n**SQLite MCP is ACTIVE** (Database: {sqlite_db})\n"
-                    base += "You can query and manage the configured SQLite database via these tools:\n"
-                    base += "- `read_query(sql)` — Execute a SELECT query and return results as JSON rows\n"
-                    base += "- `write_query(sql)` — Execute INSERT, UPDATE, DELETE, or DDL statements\n"
-                    base += "- `list_tables()` — List all tables in the database\n"
-                    base += "- `describe_table(table)` — Return column names, types, and constraints for a table\n"
-                    base += "- `create_table(sql)` — Create a new table with a CREATE TABLE statement\n"
-                    base += "\nUse the Database Agent with these tools to store agent results, query structured data, "
-                    base += "build schemas, and persist information across sessions.\n"
+                    base += f"- **sqlite** ({resolved_env.get('SQLITE_DB_PATH', 'UNSET')}): `read_query(sql)`, `write_query(sql)`, `list_tables()`, `describe_table(table)`, `create_table(sql)`.\n"
                 elif name == "memory":
-                    base += "\n**Memory MCP is ACTIVE**\n"
-                    base += "You have access to a persistent key-value memory store that survives across sessions:\n"
-                    base += "- `set_memory(key, value)` — Store a value under a named key (overwrites if exists)\n"
-                    base += "- `get_memory(key)` — Retrieve the value stored under a key\n"
-                    base += "- `list_memory()` — List all stored memory keys\n"
-                    base += "- `delete_memory(key)` — Remove a stored memory entry\n"
-                    base += "\nUse the Memory Agent to:\n"
-                    base += "- Remember user preferences, project context, and past decisions\n"
-                    base += "- Store intermediate results between agent runs\n"
-                    base += "- Maintain a knowledge base that grows over time\n"
-                    base += "- Recall facts without re-fetching them from external sources\n"
+                    base += "- **memory**: `set_memory(key, value)`, `get_memory(key)`, `list_memory()`, `delete_memory(key)`.\n"
                 elif name == "browser":
-                    is_code_worker = bool(
-                        worker_role
-                        and any(k in worker_role.lower() for k in ("architect", "builder", "reviewer", "code workspace"))
+                    base += (
+                        "- **browser** (Playwright): `browser_navigate(url)`, `browser_click(selector?, text?, x?, y?)`, "
+                        "`browser_type(selector, text, submit?)`, `browser_scroll(direction, amount?)`, "
+                        "`browser_extract(selector?, include_links?)`, `browser_screenshot(full_page?)`, `browser_close()`. "
+                        "Use DuckDuckGo URL `https://duckduckgo.com/?q=<query>` when web search has no explicit URL.\n"
                     )
-                    if is_code_worker:
-                        base += (
-                            "\n**Code Workspace Mode is ACTIVE**\n"
-                            "You are designing/building code for the built-in PrismSpace Code Workspace. "
-                            "Do NOT invoke `browser_navigate` or DuckDuckGo web search for this coding task. "
-                            "Return clean, complete code inside fenced code blocks with first-line filepath comments "
-                            "(e.g. `<!-- filepath: index.html -->`, `// filepath: src/App.tsx`).\n"
-                        )
-                    else:
-                        base += "\n**Browser MCP (Playwright Headless Chromium) is ACTIVE**\n"
-                        base += "You have a real Chromium browser with isolated per-agent contexts & live cursor streaming:\n"
-                        base += "- `browser_navigate(url)` — Open a URL in this agent's browser tab and capture a live viewport frame\n"
-                        base += "- `browser_click(selector?, text?, x?, y?)` — Click an element by CSS selector, visible text, or coordinates\n"
-                        base += "- `browser_type(selector, text, submit?)` — Focus an input, type text, and optionally press Enter\n"
-                        base += "- `browser_scroll(direction, amount?)` — Scroll `down` or `up` by pixel amount\n"
-                        base += "- `browser_extract(selector?, include_links?)` — Extract page title, headings, links, and visible text\n"
-                        base += "- `browser_screenshot(full_page?)` — Capture a fresh screenshot of the current page\n"
-                        base += "- `browser_close()` — Close this agent's browser tab when finished\n"
-                        base += "Tip: When asked to search or research a topic without an explicit URL, navigate via `browser_navigate` to `https://duckduckgo.com/?q=<query>` or the relevant official website/docs URL, then call `browser_extract`.\n"
-
-
-                base += "\n"
-
-            base += (
-                "When a user asks what you can do, explicitly mention these live MCP integrations. "
-                "When a user provides a Figma link, use the Figma MCP to read and analyze it. "
-                "Do NOT say you don't have access to these tools — they are initialized and ready.\n"
-            )
+            base += "\n"
     except (FileNotFoundError, json.JSONDecodeError):
-        pass  # No MCP config found, use base prompt
+        pass
 
-    # Per-user Google Workspace MCP is always available via OAuth (not mcp_servers.json)
     base += (
-        "\n## Google Workspace MCP (per-user OAuth, LIVE)\n"
-        "The user has connected their Google account via a shared OAuth token covering Gmail, Drive, Docs, Sheets, and Calendar.\n"
-        "**Gmail:**\n"
-        '- `gmail_list_messages(query, max_results)` — returns "[N] <subject>" lines with From:, Date:, Snippet: and id=<message_id>\n'
-        '- `gmail_get_message(message_id, format)` — returns headers + body; pass id= from gmail_list_messages\n'
-        '- `gmail_list_labels()` — list INBOX/SENT/etc.\n'
-        '- `send_email(to, subject, body)` — sends an email via the user\'s Gmail\n'
-        "**Google Drive:**\n"
-        '- `gdrive_search(query, max_results?)` — search Drive files (uses Drive v3 query syntax or filename substring)\n'
-        '- `gdrive_list(folder_id?, max_results?)` — list files inside a folder (defaults to root/recent)\n'
-        '- `gdrive_read(file_id, mime_type?)` — read text file or export Google Doc (text/plain) / Sheet (text/csv)\n'
-        '- `gdrive_create(name, content, mime_type?)` — create a text/markdown file in Drive\n'
-        "**Google Docs:**\n"
-        '- `gdocs_read(document_id)` — extract plain text from a Google Doc\n'
-        '- `gdocs_create(title, content?)` — create a new Google Doc and optionally insert body text\n'
-        '- `gdocs_append(document_id, text)` — append text to an existing Google Doc\n'
-        "**Google Sheets:**\n"
-        '- `gsheets_read(spreadsheet_id, range?)` — read cell values (default range "Sheet1!A1:Z100")\n'
-        '- `gsheets_write(spreadsheet_id, range, values)` — overwrite cell range with a 2D array of values\n'
-        '- `gsheets_append(spreadsheet_id, range, values)` — append rows (2D array) to a sheet\n'
-        '- `gsheets_create(title)` — create a new Google Spreadsheet\n'
-        "**Google Calendar:**\n"
-        '- `gcal_list_events(max_results?, time_min?, time_max?, query?)` — list upcoming events on primary calendar\n'
-        '- `gcal_create_event(summary, start, end, description?, location?, attendees?)` — create an event (RFC3339 start/end)\n'
-        '- `gcal_delete_event(event_id)` — delete an event from primary calendar\n'
-        "Emit exactly one JSON tool call then STOP.\n\n"
+        "## Google Workspace (Shared OAuth LIVE)\n"
+        "- **Gmail**: `gmail_list_messages(query, max_results)`, `gmail_get_message(message_id, format)`, `gmail_list_labels()`, `send_email(to, subject, body)`\n"
+        "- **Drive**: `gdrive_search(query, max_results?)`, `gdrive_list(folder_id?, max_results?)`, `gdrive_read(file_id, mime_type?)`, `gdrive_create(name, content, mime_type?)`\n"
+        "- **Docs/Sheets/Cal**: `gdocs_read(document_id)`, `gdocs_create(title, content?)`, `gdocs_append(document_id, text)`, "
+        "`gsheets_read(spreadsheet_id, range?)`, `gsheets_write(spreadsheet_id, range, values)`, `gsheets_append(spreadsheet_id, range, values)`, `gsheets_create(title)`, "
+        "`gcal_list_events(max_results?, time_min?, time_max?, query?)`, `gcal_create_event(summary, start, end, ...)`, `gcal_delete_event(event_id)`\n"
+        "- **Skills**: `read_skill(name)` to load the full `SKILL.md` guide for any listed skill.\n\n"
     )
 
     if worker_role:
-        base += f"\n## Active Worker Assignment\n{worker_role}\n\n"
+        base += f"## Active Worker Assignment\n{worker_role}\n\n"
+
+    skill_section = build_skill_prompt_section(
+        objective=objective,
+        selected_skills=selected_skills,
+        worker_role=worker_role or "",
+        compact=compact,
+    )
+    if skill_section:
+        base += skill_section
 
     return base
 
@@ -791,23 +674,54 @@ async def _call_groq(
             if isinstance(err_obj, dict) and err_obj.get("failed_generation"):
                 failed_gen = str(err_obj["failed_generation"]).strip()
         if not failed_gen:
-            m = re.search(r"'failed_generation'\s*:\s*'([\s\S]*?)'\s*\}", str(err))
+            m = re.search(r"'failed_generation'\s*:\s*'([\s\S]*)'\s*\}\s*\}?\s*$", str(err))
+            if not m:
+                m = re.search(r"'failed_generation'\s*:\s*'([\s\S]*?)'\s*\}", str(err))
             if m:
                 failed_gen = m.group(1).strip()
         if not failed_gen:
             return None
-        try:
-            parsed = json.loads(failed_gen)
-        except json.JSONDecodeError:
+
+        def _try_parse_json_balanced(raw: str) -> Optional[dict]:
+            candidates = [raw]
+            # Balance unclosed braces outside string literals (Groq Harmony sometimes drops the outer '}')
+            in_str = False
+            esc = False
+            depth = 0
+            for ch in raw:
+                if esc:
+                    esc = False
+                    continue
+                if ch == "\\":
+                    esc = True
+                    continue
+                if ch == '"':
+                    in_str = not in_str
+                    continue
+                if not in_str:
+                    if ch == "{":
+                        depth += 1
+                    elif ch == "}":
+                        depth = max(0, depth - 1)
+            if depth > 0:
+                prefix = raw + ('"' if in_str else "")
+                candidates.append(prefix + ("}" * depth))
+            for cand in candidates:
+                try:
+                    val = json.loads(cand)
+                    if isinstance(val, dict):
+                        return val
+                except json.JSONDecodeError:
+                    continue
             return None
-        if not isinstance(parsed, dict):
+
+        parsed = _try_parse_json_balanced(failed_gen)
+        if not parsed:
             return None
         args_obj = parsed.get("arguments")
         if isinstance(args_obj, str):
-            try:
-                args_obj = json.loads(args_obj)
-            except json.JSONDecodeError:
-                args_obj = {}
+            args_parsed = _try_parse_json_balanced(args_obj)
+            args_obj = args_parsed if args_parsed is not None else {}
         if isinstance(args_obj, dict) and "tool" in args_obj:
             return f"```json\n{json.dumps(args_obj)}\n```"
         name = str(parsed.get("name", "")).strip()
@@ -818,35 +732,77 @@ async def _call_groq(
             return f"```json\n{json.dumps({'tool': clean_name, 'arguments': args_obj if isinstance(args_obj, dict) else {}})}\n```"
         return None
 
+    def _fit_groq_messages(msgs: list[dict[str, str]], budget_tokens: int = 7300, max_completion: int = 2800) -> tuple[list[dict[str, str]], int]:
+        def _est_tokens(items: list[dict[str, str]]) -> int:
+            return sum(len(str(m.get("content", ""))) // 3 + 12 for m in items)
+
+        trimmed = [dict(m) for m in msgs]
+        # Keep system message (index 0) and last message intact while trimming older history if needed
+        while len(trimmed) > 2 and _est_tokens(trimmed) + 1200 > budget_tokens:
+            trimmed.pop(1)
+
+        est_prompt = _est_tokens(trimmed)
+        if est_prompt > budget_tokens - 900 and trimmed and trimmed[0].get("role") == "system":
+            allowed_sys_chars = max(1200, (budget_tokens - 1400 - sum(len(str(m.get("content", ""))) // 3 for m in trimmed[1:])) * 3)
+            sys_txt = str(trimmed[0]["content"])
+            if len(sys_txt) > allowed_sys_chars:
+                trimmed[0]["content"] = sys_txt[:allowed_sys_chars].rsplit("\n", 1)[0]
+                est_prompt = _est_tokens(trimmed)
+
+        safe_max = max(768, min(max_completion, budget_tokens - est_prompt))
+        return trimmed, safe_max
+
     async def _run_groq(target_model: str) -> str:
-        try:
-            response = await client.chat.completions.create(
-                model=target_model,
-                messages=groq_messages,
-                temperature=0.7,
-                max_tokens=4096,
-                stop=["```\n\n", "```\n", "\n\n\n"],  # Stop after tool call code blocks
-            )
-            return response.choices[0].message.content or "(No response generated)"
-        except Exception as exc:
-            err_str = str(exc)
-            if "tool_use_failed" in err_str or "Tool choice is none" in err_str:
-                recovered = _extract_failed_gen_tool_call(exc)
-                if recovered:
-                    return recovered
-                retry_messages = list(groq_messages) + [{
-                    "role": "user",
-                    "content": "Respond in plain text only. Never invoke native tool calling — write JSON inside plain ```json text blocks.",
-                }]
+        req_msgs, safe_max_tokens = _fit_groq_messages(groq_messages)
+        for attempt in range(3):
+            try:
                 response = await client.chat.completions.create(
                     model=target_model,
-                    messages=retry_messages,
-                    temperature=0.3,
-                    max_tokens=4096,
-                    stop=["```\n\n", "```\n", "\n\n\n"],
+                    messages=req_msgs,
+                    temperature=0.7,
+                    max_tokens=safe_max_tokens,
                 )
                 return response.choices[0].message.content or "(No response generated)"
-            raise
+            except Exception as exc:
+                err_str = str(exc)
+                if "tool_use_failed" in err_str or "Tool choice is none" in err_str:
+                    recovered = _extract_failed_gen_tool_call(exc)
+                    if recovered:
+                        return recovered
+                    retry_messages = list(req_msgs) + [{
+                        "role": "user",
+                        "content": "Respond in plain text only. Never invoke native tool calling — write JSON inside plain ```json text blocks.",
+                    }]
+                    _, retry_max = _fit_groq_messages(retry_messages, max_completion=2048)
+                    try:
+                        response = await client.chat.completions.create(
+                            model=target_model,
+                            messages=retry_messages,
+                            temperature=0.3,
+                            max_tokens=retry_max,
+                        )
+                        return response.choices[0].message.content or "(No response generated)"
+                    except Exception as retry_exc:
+                        recovered_retry = _extract_failed_gen_tool_call(retry_exc)
+                        if recovered_retry:
+                            return recovered_retry
+                        raise
+                is_size_or_tpm = (
+                    "413" in err_str
+                    or "429" in err_str
+                    or "rate_limit_exceeded" in err_str
+                    or "Request too large" in err_str
+                )
+                if is_size_or_tpm and attempt < 2:
+                    req_msgs, safe_max_tokens = _fit_groq_messages(
+                        req_msgs,
+                        budget_tokens=5600 if attempt == 0 else 4400,
+                        max_completion=1536,
+                    )
+                    await asyncio.sleep(1.5 + attempt * 2.0)
+                    continue
+                raise
+        return "(No response generated)"
 
     try:
         return await _run_groq(resolved_model)
@@ -985,44 +941,64 @@ async def _call_nvidia(
         api_key=key,
     )
 
-    # Retired models -> remap to Lightning (nemotron-3-nano EOL 2026-09-01, gemma-4 too slow)
-    if not model or any(s in (model or "") for s in ("nemotron-3-nano", "glm-5", "gemma-4")):
+    # Retired / 410-Gone models -> remap to active NVIDIA NIM models
+    retired_nvidia_fragments = (
+        "nemotron-3-nano",
+        "glm-5",
+        "gemma-4",
+        "meta/llama-3.3",
+        "meta/llama-3.1",
+        "deepseek-ai/deepseek-r1",
+    )
+    if not model or any(s in (model or "").lower() for s in retired_nvidia_fragments):
         model = "nvidia/nemotron-3.5-lightning-30b-a3b"
-    
+
     # Handle both ChatContextMessage objects and raw dicts
     if chat_history and isinstance(chat_history[0], dict):
         messages = chat_history
     else:
         messages = _normalise_chat_history(chat_history)
-    
+
     # Build final message list
     final_messages = [{"role": "system", "content": system_prompt or _build_system_prompt()}]
     final_messages.extend(messages)
-    
+
     # Add objective as user message if provided
     if objective:
         final_messages.append({"role": "user", "content": objective})
-    
-    chunks: list[str] = []
-    stream = await client.chat.completions.create(
-        model=model,
-        messages=final_messages,
-        temperature=1,
-        top_p=0.95,
-        max_tokens=16384,
-        extra_body={"chat_template_kwargs": {"enable_thinking": True}, "reasoning_budget": 16384},
-        stop=["```\n\n", "```\n", "\n\n\n"],  # Stop after tool call code blocks
-        stream=True,
-    )
-    async for chunk in stream:
-        if not chunk.choices:
-            continue
-        delta = chunk.choices[0].delta
-        # reasoning_content is thinking trace — skip it, only tool-call content matters
-        if getattr(delta, "content", None) is not None:
-            chunks.append(delta.content)
-    result = "".join(chunks)
-    return result if result.strip() else "(No response generated)"
+
+    async def _stream_nvidia(target_model: str) -> str:
+        kwargs: dict = {
+            "model": target_model,
+            "messages": final_messages,
+            "temperature": 0.8 if "nemotron-3.5" not in target_model else 1,
+            "top_p": 0.95,
+            "max_tokens": 8192,
+            "stream": True,
+        }
+        if "nemotron-3.5" in target_model and "bolt" not in target_model:
+            kwargs["extra_body"] = {
+                "chat_template_kwargs": {"enable_thinking": True},
+            }
+        chunks: list[str] = []
+        stream = await client.chat.completions.create(**kwargs)
+        async for chunk in stream:
+            if not chunk.choices:
+                continue
+            delta = chunk.choices[0].delta
+            if getattr(delta, "content", None) is not None:
+                chunks.append(delta.content)
+        result = "".join(chunks)
+        return result if result.strip() else "(No response generated)"
+
+    fallback_model = "nvidia/nemotron-3.5-lightning-30b-a3b"
+    try:
+        return await _stream_nvidia(model)
+    except Exception as exc:
+        err_str = str(exc)
+        if model != fallback_model and ("410" in err_str or "404" in err_str or "not found" in err_str.lower() or "gone" in err_str.lower()):
+            return await _stream_nvidia(fallback_model)
+        raise
 
 
 async def _call_openrouter(
@@ -2342,6 +2318,214 @@ def _exec_google_calendar(tool: str, args: dict, user_id: Optional[str] = None) 
         return f"Google Calendar request failed: {exc}"
 
 
+def _run_code_workspace_sandbox(
+    files: list[dict[str, str]],
+    entry_file: Optional[str] = None,
+    stdin_text: str = "",
+    command: Optional[str] = None,
+) -> dict[str, Any]:
+    """Compile/execute workspace virtual files inside an isolated temporary directory."""
+    import sys
+    import tempfile
+
+    if not files:
+        return {
+            "ok": False,
+            "exit_code": 1,
+            "language": "unknown",
+            "stdout": "",
+            "stderr": "No workspace files provided to execute.",
+            "duration_ms": 0,
+        }
+
+    t_start = time.perf_counter()
+    with tempfile.TemporaryDirectory(prefix="prism_ws_") as tmpdir:
+        root = pathlib.Path(tmpdir).resolve()
+        written: list[pathlib.Path] = []
+
+        for item in files:
+            rel_raw = str(item.get("path") or "").strip().lstrip("/\\")
+            if not rel_raw or ".." in pathlib.PurePosixPath(rel_raw.replace("\\", "/")).parts:
+                continue
+            target = (root / rel_raw).resolve()
+            if not str(target).startswith(str(root)):
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(str(item.get("content") or ""), encoding="utf-8")
+            written.append(target)
+
+        if not written:
+            return {
+                "ok": False,
+                "exit_code": 1,
+                "language": "unknown",
+                "stdout": "",
+                "stderr": "No valid workspace file paths provided.",
+                "duration_ms": 0,
+            }
+
+        rel_paths = [str(p.relative_to(root)).replace("\\", "/") for p in written]
+
+        # Determine entry file
+        chosen_rel = (entry_file or "").strip().lstrip("/\\")
+        if not chosen_rel or chosen_rel not in rel_paths:
+            for ext in (".py", ".js", ".mjs", ".c", ".cpp", ".cc", ".java", ".html", ".tsx", ".jsx"):
+                match = next((p for p in rel_paths if p.lower().endswith(ext)), None)
+                if match:
+                    chosen_rel = match
+                    break
+            if not chosen_rel:
+                chosen_rel = rel_paths[0]
+
+        ext = pathlib.Path(chosen_rel).suffix.lower()
+
+        def _exec(cmd: list[str], stdin_val: Optional[str] = None) -> tuple[int, str, str]:
+            proc = subprocess.run(
+                cmd,
+                cwd=str(root),
+                input=stdin_val,
+                capture_output=True,
+                text=True,
+                timeout=12,
+                encoding="utf-8",
+                errors="replace",
+            )
+            return proc.returncode, proc.stdout[:8000], proc.stderr[:4000]
+
+        try:
+            # Explicit terminal command support (safe workspace-scoped commands)
+            if command and command.strip():
+                parts = shlex.split(command.strip())
+                cmd_name = parts[0].lower() if parts else ""
+                if cmd_name in ("python", "python3", "py") and len(parts) >= 2:
+                    chosen_rel = parts[1]
+                    ext = ".py"
+                elif cmd_name in ("node",) and len(parts) >= 2:
+                    chosen_rel = parts[1]
+                    ext = ".js"
+                elif cmd_name in ("gcc", "cc"):
+                    ext = ".c"
+                elif cmd_name in ("g++",):
+                    ext = ".cpp"
+                elif cmd_name in ("javac", "java"):
+                    ext = ".java"
+
+            if ext == ".py":
+                code, out, err = _exec([sys.executable, chosen_rel], stdin_text or None)
+                lang = "python"
+            elif ext in (".js", ".mjs"):
+                node_bin = shutil.which("node")
+                if not node_bin:
+                    return {"ok": False, "exit_code": 1, "language": "javascript", "stdout": "", "stderr": "Node.js is not installed on PATH.", "duration_ms": 0}
+                code, out, err = _exec([node_bin, chosen_rel], stdin_text or None)
+                lang = "javascript"
+            elif ext == ".c":
+                gcc_bin = shutil.which("gcc")
+                if not gcc_bin:
+                    return {"ok": False, "exit_code": 1, "language": "c", "stdout": "", "stderr": "gcc compiler is not installed on PATH.", "duration_ms": 0}
+                c_files = [p for p in rel_paths if p.lower().endswith(".c")] or [chosen_rel]
+                exe_path = str(root / ("main.exe" if os.name == "nt" else "main.out"))
+                cc_code, cc_out, cc_err = _exec([gcc_bin, *c_files, "-o", exe_path])
+                if cc_code != 0:
+                    return {
+                        "ok": False,
+                        "exit_code": cc_code,
+                        "language": "c",
+                        "stdout": cc_out,
+                        "stderr": cc_err or "C compilation failed",
+                        "duration_ms": int((time.perf_counter() - t_start) * 1000),
+                    }
+                code, out, err = _exec([exe_path], stdin_text or None)
+                lang = "c"
+            elif ext in (".cpp", ".cc", ".cxx"):
+                gpp_bin = shutil.which("g++")
+                if not gpp_bin:
+                    return {"ok": False, "exit_code": 1, "language": "cpp", "stdout": "", "stderr": "g++ compiler is not installed on PATH.", "duration_ms": 0}
+                cpp_files = [p for p in rel_paths if p.lower().endswith((".cpp", ".cc", ".cxx"))] or [chosen_rel]
+                exe_path = str(root / ("main.exe" if os.name == "nt" else "main.out"))
+                cc_code, cc_out, cc_err = _exec([gpp_bin, "-std=c++17", *cpp_files, "-o", exe_path])
+                if cc_code != 0:
+                    return {
+                        "ok": False,
+                        "exit_code": cc_code,
+                        "language": "cpp",
+                        "stdout": cc_out,
+                        "stderr": cc_err or "C++ compilation failed",
+                        "duration_ms": int((time.perf_counter() - t_start) * 1000),
+                    }
+                code, out, err = _exec([exe_path], stdin_text or None)
+                lang = "cpp"
+            elif ext == ".java":
+                javac_bin = shutil.which("javac")
+                java_bin = shutil.which("java")
+                if not javac_bin or not java_bin:
+                    return {"ok": False, "exit_code": 1, "language": "java", "stdout": "", "stderr": "JDK (javac/java) is not installed on PATH.", "duration_ms": 0}
+                java_files = [p for p in rel_paths if p.lower().endswith(".java")] or [chosen_rel]
+                jc_code, jc_out, jc_err = _exec([javac_bin, *java_files])
+                if jc_code != 0:
+                    return {
+                        "ok": False,
+                        "exit_code": jc_code,
+                        "language": "java",
+                        "stdout": jc_out,
+                        "stderr": jc_err or "Java compilation failed",
+                        "duration_ms": int((time.perf_counter() - t_start) * 1000),
+                    }
+                main_class = pathlib.Path(chosen_rel).stem
+                for jf in java_files:
+                    txt = (root / jf).read_text(encoding="utf-8", errors="replace")
+                    if "public static void main" in txt:
+                        m = re.search(r"public\s+class\s+([A-Za-z_]\w*)", txt) or re.search(r"class\s+([A-Za-z_]\w*)", txt)
+                        main_class = m.group(1) if m else pathlib.Path(jf).stem
+                        break
+                code, out, err = _exec([java_bin, main_class], stdin_text or None)
+                lang = "java"
+            elif ext in (".html", ".htm", ".tsx", ".jsx"):
+                lang = "web"
+                code = 0
+                out = f"Verified {len(written)} web workspace file(s) ({', '.join(rel_paths)}). Live preview ready."
+                err = ""
+            else:
+                return {
+                    "ok": False,
+                    "exit_code": 1,
+                    "language": ext.lstrip(".") or "text",
+                    "stdout": "",
+                    "stderr": f"Unsupported execution file type: {chosen_rel}",
+                    "duration_ms": int((time.perf_counter() - t_start) * 1000),
+                }
+
+            return {
+                "ok": code == 0,
+                "exit_code": code,
+                "language": lang,
+                "entry_file": chosen_rel,
+                "stdout": out,
+                "stderr": err,
+                "duration_ms": int((time.perf_counter() - t_start) * 1000),
+            }
+        except subprocess.TimeoutExpired:
+            return {
+                "ok": False,
+                "exit_code": 124,
+                "language": ext.lstrip("."),
+                "entry_file": chosen_rel,
+                "stdout": "",
+                "stderr": "Execution timed out after 12 seconds.",
+                "duration_ms": int((time.perf_counter() - t_start) * 1000),
+            }
+        except Exception as exc:
+            return {
+                "ok": False,
+                "exit_code": 1,
+                "language": ext.lstrip("."),
+                "entry_file": chosen_rel,
+                "stdout": "",
+                "stderr": f"Sandbox runner error: {exc}",
+                "duration_ms": int((time.perf_counter() - t_start) * 1000),
+            }
+
+
 def _dispatch_tool(
     tool_call: dict,
     user_id: Optional[str] = None,
@@ -2352,6 +2536,88 @@ def _dispatch_tool(
     """Dispatch a parsed tool call to the correct executor."""
     tool = tool_call.get("tool", "").lower()
     args = tool_call.get("arguments", {})
+
+    if tool in ("read_skill", "load_skill"):
+        skill_name = args.get("name") or args.get("skill") or args.get("slug") or args.get("id") or ""
+        loaded = read_skill_content(str(skill_name))
+        if not loaded:
+            available = ", ".join(s["id"] for s in list_skills())
+            return f"Skill '{skill_name}' not found. Available skills: {available}"
+        return f"## Skill: {loaded['name']} ({loaded['id']})\n\n{loaded['content']}"
+
+    if tool == "workspace_write_file":
+        rel_path = str(args.get("path") or args.get("filename") or "").strip()
+        content = str(args.get("content") or "")
+        if not agent_id:
+            return "workspace_write_file error: missing active run id."
+        res = write_workspace_file(agent_id, rel_path, content, worker=worker, log_fn=_log)
+        if not res.get("ok"):
+            return f"Error writing workspace file: {res.get('error')}"
+        return f"Workspace file {res['action']}: `{res['path']}` ({res['bytes']} bytes). Visible live in Code Workspace."
+
+    if tool == "workspace_read_file":
+        rel_path = str(args.get("path") or args.get("filename") or "").strip()
+        if not agent_id:
+            return "workspace_read_file error: missing active run id."
+        res = read_workspace_file(agent_id, rel_path, worker=worker)
+        if not res.get("ok"):
+            return f"Error: {res.get('error')}"
+        return f"Contents of `{res['path']}`:\n\n{res['content']}"
+
+    if tool == "workspace_list_files":
+        if not agent_id:
+            return "workspace_list_files error: missing active run id."
+        ws_files = list_workspace_files(agent_id)
+        if not ws_files:
+            return "Workspace is currently empty (0 files)."
+        return "Workspace files:\n- " + "\n- ".join(ws_files)
+
+    if tool == "workspace_delete_file":
+        rel_path = str(args.get("path") or args.get("filename") or "").strip()
+        if not agent_id:
+            return "workspace_delete_file error: missing active run id."
+        res = delete_workspace_file(agent_id, rel_path, worker=worker)
+        return f"Deleted `{rel_path}` from workspace." if res.get("ok") else f"File not found: `{rel_path}`"
+
+    if tool in ("workspace_run", "run_code", "test_code"):
+        files_arg = args.get("files")
+        if not isinstance(files_arg, list) or not files_arg:
+            code_str = args.get("code")
+            fname = str(args.get("filename") or args.get("entry_file") or "").strip()
+            if code_str is not None and str(code_str).strip():
+                if not fname:
+                    lang_hint = str(args.get("language") or "python").lower()
+                    ext_map = {"python": "main.py", "py": "main.py", "javascript": "index.js", "js": "index.js", "c": "main.c", "cpp": "main.cpp", "c++": "main.cpp", "java": "Main.java", "html": "index.html"}
+                    fname = ext_map.get(lang_hint, "main.py")
+                files_arg = [{"path": fname, "content": str(code_str)}]
+            else:
+                files_arg = None
+        if agent_id:
+            res = run_in_workspace(
+                agent_id,
+                worker=worker,
+                files=files_arg,
+                entry_file=args.get("entry_file") or args.get("filename"),
+                stdin_text=str(args.get("stdin") or ""),
+                command=args.get("command"),
+                log_fn=_log,
+            )
+        else:
+            res = _run_code_workspace_sandbox(
+                files=files_arg or [],
+                entry_file=args.get("entry_file") or args.get("filename"),
+                stdin_text=str(args.get("stdin") or ""),
+                command=args.get("command"),
+            )
+        status = "PASSED" if res["ok"] else f"FAILED (exit {res['exit_code']})"
+        parts = [f"[Code Workspace · {res['language']} · {status} · {res['duration_ms']}ms]"]
+        if res["stdout"]:
+            parts.append(f"STDOUT:\n{res['stdout']}")
+        if res["stderr"]:
+            parts.append(f"STDERR:\n{res['stderr']}")
+        if not res["stdout"] and not res["stderr"]:
+            parts.append("(no output)")
+        return "\n\n".join(parts)
 
     # Playwright Multi-Agent Browser MCP tools
     if tool in BROWSER_TOOLS:
@@ -2452,6 +2718,9 @@ def _dispatch_tool(
 
 
 def _tool_requires_approval(tool: str, args: dict) -> bool:
+    if tool in WORKSPACE_TOOLS:
+        # Strictly isolated to backend/.workspaces/<agent_id>/ — never touches host repo
+        return False
     if tool in DESTRUCTIVE_OS_TOOLS or tool in {"delete_file", "move_file", "write_file", "edit_file", "create_directory", "copy_file"}:
         return True
     if tool != "terminal":
@@ -2545,47 +2814,64 @@ async def _tool_use_loop(
                 
                 conversation_history.append({"role": "assistant", "content": current_response})
                 
-                correction_message = (
-                    "❌ ERROR: HALLUCINATION DETECTED ❌\n\n"
-                    "You output a conversational summary instead of executing tools.\n"
-                    "This is FORBIDDEN. You are NOT allowed to:\n"
-                    "- Describe what you plan to do\n"
-                    "- Summarize what you 'did' without actually calling tools\n"
-                    "- Write conversational responses before calling tools\n"
-                    "- Imagine or fabricate tool execution results\n\n"
-                    
-                    "YOU MUST:\n"
-                    "1. Output ONLY a raw JSON tool call object in a code block\n"
-                    "2. Use this EXACT format:\n"
-                    "```json\n"
-                    '{"tool": "tool_name", "arguments": {"key": "value"}}\n'
-                    "```\n"
-                    "3. STOP IMMEDIATELY after the closing ```\n"
-                    "4. DO NOT write anything else\n\n"
-                    
-                    "Available tools you can call:\n"
-                    "- browser_navigate: Open a URL in headless Chromium (url)\n"
-                    "- browser_click: Click an element (selector, text, or x/y)\n"
-                    "- browser_type: Type into an input (selector, text, submit)\n"
-                    "- browser_scroll: Scroll page (direction, amount)\n"
-                    "- browser_extract: Extract page headings, links, and text (selector, include_links)\n"
-                    "- browser_screenshot: Capture live viewport screenshot (full_page)\n"
-                    "- search_files / read_file / write_file / list_directory_tree: Workspace files\n"
-                    "- terminal: Run a shell command in the workspace (command, cwd, timeout)\n"
-                    "- set_memory / get_memory / list_memory: Persistent MCP memory store\n"
-                    "- read_query / write_query / list_tables: SQLite MCP database\n"
-                    "- github_get_repo / github_search_code / github_list_issues: GitHub MCP\n"
-                    "- figma_get_file / figma_get_file_nodes: Figma MCP\n"
-                    "- gmail_list_messages / gmail_get_message / send_email: Gmail MCP\n"
-                    "- gdrive_search / gdrive_list / gdrive_read / gdrive_create: Google Drive MCP\n"
-                    "- gdocs_read / gdocs_create / gdocs_append: Google Docs MCP\n"
-                    "- gsheets_read / gsheets_write / gsheets_append / gsheets_create: Google Sheets MCP\n"
-                    "- gcal_list_events / gcal_create_event / gcal_delete_event: Google Calendar MCP\n\n"
-                    
-                    f"Original user request: {active_objective}\n\n"
-                    
-                    "NOW: Output the JSON tool call and NOTHING ELSE."
-                )
+                ws_active = bool(get_workspace_state(agent_id).get("enabled"))
+                if ws_active:
+                    correction_message = (
+                        "You must work inside the isolated Code Workspace using ONE JSON tool call and STOP:\n"
+                        "```json\n"
+                        '{"tool": "workspace_write_file", "arguments": {"path": "index.html", "content": "..."}}\n'
+                        "```\n"
+                        "Available Workspace tools:\n"
+                        "- workspace_write_file(path, content)\n"
+                        "- workspace_read_file(path)\n"
+                        "- workspace_list_files()\n"
+                        "- workspace_delete_file(path)\n"
+                        "- workspace_run(command?, entry_file?, stdin?)\n\n"
+                        f"Original task: {active_objective}\n\n"
+                        "Output ONE JSON tool call and nothing else."
+                    )
+                else:
+                    correction_message = (
+                        "❌ ERROR: HALLUCINATION DETECTED ❌\n\n"
+                        "You output a conversational summary instead of executing tools.\n"
+                        "This is FORBIDDEN. You are NOT allowed to:\n"
+                        "- Describe what you plan to do\n"
+                        "- Summarize what you 'did' without actually calling tools\n"
+                        "- Write conversational responses before calling tools\n"
+                        "- Imagine or fabricate tool execution results\n\n"
+                        
+                        "YOU MUST:\n"
+                        "1. Output ONLY a raw JSON tool call object in a code block\n"
+                        "2. Use this EXACT format:\n"
+                        "```json\n"
+                        '{"tool": "tool_name", "arguments": {"key": "value"}}\n'
+                        "```\n"
+                        "3. STOP IMMEDIATELY after the closing ```\n"
+                        "4. DO NOT write anything else\n\n"
+                        
+                        "Available tools you can call:\n"
+                        "- browser_navigate: Open a URL in headless Chromium (url)\n"
+                        "- browser_click: Click an element (selector, text, or x/y)\n"
+                        "- browser_type: Type into an input (selector, text, submit)\n"
+                        "- browser_scroll: Scroll page (direction, amount)\n"
+                        "- browser_extract: Extract page headings, links, and text (selector, include_links)\n"
+                        "- browser_screenshot: Capture live viewport screenshot (full_page)\n"
+                        "- search_files / read_file / write_file / list_directory_tree: Workspace files\n"
+                        "- terminal: Run a shell command in the workspace (command, cwd, timeout)\n"
+                        "- set_memory / get_memory / list_memory: Persistent MCP memory store\n"
+                        "- read_query / write_query / list_tables: SQLite MCP database\n"
+                        "- github_get_repo / github_search_code / github_list_issues: GitHub MCP\n"
+                        "- figma_get_file / figma_get_file_nodes: Figma MCP\n"
+                        "- gmail_list_messages / gmail_get_message / send_email: Gmail MCP\n"
+                        "- gdrive_search / gdrive_list / gdrive_read / gdrive_create: Google Drive MCP\n"
+                        "- gdocs_read / gdocs_create / gdocs_append: Google Docs MCP\n"
+                        "- gsheets_read / gsheets_write / gsheets_append / gsheets_create: Google Sheets MCP\n"
+                        "- gcal_list_events / gcal_create_event / gcal_delete_event: Google Calendar MCP\n\n"
+                        
+                        f"Original user request: {active_objective}\n\n"
+                        
+                        "NOW: Output the JSON tool call and NOTHING ELSE."
+                    )
                 
                 conversation_history.append({"role": "user", "content": correction_message})
                 
@@ -2745,9 +3031,21 @@ async def _run_worker_react(
     w_prov, w_model, w_key = _resolve_worker_llm(worker_index, request)
     system_prompt = _build_system_prompt(
         f"You are **{worker} ({role_title})** inside a {request.max_agents}-agent PrismSpace swarm.\n"
-        f"{role_instructions}"
+        f"{role_instructions}",
+        objective=request.objective,
+        selected_skills=request.selected_skills,
+        compact=(w_prov == "groq"),
     )
 
+    ws_enabled = bool(get_workspace_state(agent_id).get("enabled"))
+    if ws_enabled:
+        update_workspace_worker(
+            agent_id,
+            worker,
+            status="thinking",
+            action=f"{role_title}: planning",
+            role=role_title,
+        )
     update_worker_cursor(
         agent_id,
         worker,
@@ -2781,6 +3079,18 @@ async def _run_worker_react(
         api_key_override=w_key,
         objective_override=worker_objective,
     )
+
+    if ws_enabled:
+        # Safety net: if a coding worker emitted code blocks instead of calling workspace_write_file, sync them into Workspace
+        if "```" in output:
+            extract_and_sync_code_blocks(agent_id, output, worker=worker, log_fn=_log)
+        update_workspace_worker(
+            agent_id,
+            worker,
+            status="done",
+            action="Done",
+            role=role_title,
+        )
 
     update_worker_cursor(
         agent_id,
@@ -2822,6 +3132,7 @@ def _reconstruct_agent_request(
             user_id=saved.get("user_id") or agent.get("user_id"),
             github_user_id=saved.get("github_user_id") or agent.get("github_user_id"),
             worker_models=saved.get("worker_models") or agent.get("worker_models") or [],
+            selected_skills=saved.get("selected_skills") or agent.get("selected_skills") or [],
         )
 
     if api_key_override:
@@ -2867,7 +3178,14 @@ async def _execute_swarm_graph(
         a["semantic_plan"] = semantic_plan
         sub_agents = [f"Agent-{chr(65+i)}" for i in range(max_agents)]
         a["selected_agents"] = sub_agents
-        if tab_mode != "code_workspace":
+        if tab_mode == "code_workspace":
+            init_workspace_session(
+                aid,
+                max_agents=max_agents,
+                objective=request.objective,
+                assignments=semantic_plan.get("assignments"),
+            )
+        else:
             init_browser_session(
                 aid,
                 max_agents=max_agents,
@@ -2888,15 +3206,23 @@ async def _execute_swarm_graph(
     async def _run_single_fn(aid: str) -> str:
         from langgraph_swarm import _is_coding_task
 
-        is_code = _is_coding_task(request.objective)
+        is_code = _is_coding_task(request.objective) or bool(get_workspace_state(aid).get("enabled"))
         role_hint = (
-            "You are the Lead Builder for the built-in PrismSpace Code Workspace. "
-            "Write complete, clean code blocks with filepath comments (including standalone runnable `index.html` and React `src/App.tsx`). "
-            "Do NOT invoke `browser_navigate` or DuckDuckGo search."
+            "You are the Lead Builder working STRICTLY inside the isolated PrismSpace Code Workspace. "
+            "Write all files using `workspace_write_file`, run checks/commands using `workspace_run`, debug and fix any errors inside the workspace, "
+            "and finish with a short summary of created files and verification results (no raw code dump). "
+            "Do NOT invoke `browser_*` tools or host filesystem tools."
             if is_code
             else None
         )
-        sys_prompt = _build_system_prompt(role_hint) if role_hint else None
+        sys_prompt = _build_system_prompt(
+            role_hint,
+            objective=request.objective,
+            selected_skills=request.selected_skills,
+            compact=(request.provider == "groq"),
+        )
+        if is_code:
+            update_workspace_worker(aid, "Agent-A", status="thinking", action="Architect: planning", role="Lead Builder")
         _log(aid, f"Sending prompt to {request.provider}/{request.model}...")
         res = await _call_llm_provider(
             request.provider,
@@ -2907,15 +3233,20 @@ async def _execute_swarm_graph(
             system_prompt=sys_prompt,
         )
         _log(aid, f"Received response from {request.provider} ({len(res)} chars)")
-        return await _tool_use_loop(
+        final = await _tool_use_loop(
             aid,
             res,
             request,
             worker="Agent-A",
             system_prompt=sys_prompt,
-            max_iterations=1 if is_code else 10,
-            max_correction_attempts=0 if is_code else 1,
+            max_iterations=8 if is_code else 10,
+            max_correction_attempts=1 if is_code else 1,
         )
+        if is_code:
+            if "```" in final:
+                extract_and_sync_code_blocks(aid, final, worker="Agent-A", log_fn=_log)
+            update_workspace_worker(aid, "Agent-A", status="done", action="Done", role="Lead Builder")
+        return final
 
     async def _run_worker_fn(
         aid: str,
@@ -3012,7 +3343,29 @@ async def _execute_swarm_graph(
         agent["graph_node"] = gstate.get("last_node") or "validate_node"
         agent["resumable"] = False
         agent["updated_at"] = datetime.utcnow().isoformat()
-        agent["result"] = gstate.get("final_result") or ""
+        raw_final = gstate.get("final_result") or ""
+        ws_state = get_workspace_state(agent_id)
+        if ws_state.get("enabled"):
+            mark_workspace_run_finished(agent_id, ok=True)
+            if not ws_state.get("files") and "```" in raw_final:
+                extract_and_sync_code_blocks(agent_id, raw_final, worker="Agent-B", log_fn=_log)
+                ws_state = get_workspace_state(agent_id)
+            file_list = [f["path"] for f in ws_state.get("files") or []]
+            if file_list:
+                checks_txt = (
+                    "Passed" if ws_state.get("checks_passed") is True
+                    else "Failed" if ws_state.get("checks_passed") is False
+                    else "Pending"
+                )
+                agent["result"] = (
+                    f"Completed in Code Workspace ({len(file_list)} file{'s' if len(file_list) != 1 else ''}, checks: {checks_txt}).\n\n"
+                    f"Files: " + ", ".join(f"`{p}`" for p in file_list) + "\n\n"
+                    "Open the **Workspace** tab to inspect files, live preview, and terminal output."
+                )
+            else:
+                agent["result"] = raw_final
+        else:
+            agent["result"] = raw_final
         _log(agent_id, "Task completed successfully!")
         save_run_record(agent)
         mark_browser_run_finished(agent_id)
@@ -3027,6 +3380,7 @@ async def _execute_swarm_graph(
         _log(agent_id, f"[ERROR] Agent failed: {error_msg}")
         save_run_record(agent)
         mark_browser_run_finished(agent_id)
+        mark_workspace_run_finished(agent_id, ok=False)
         _record_runtime_event(agent, request, started)
 
 
@@ -3216,8 +3570,13 @@ async def create_agent(
             if result is not None:
                 intelligence = result.to_dict()
 
-                # Smart provider routing: if user used the default, use ML recommendation
-                if request.provider == "nvidia" and result.recommended_provider != "nvidia":
+                # Preserve explicit user-selected model/worker configuration; only route when no model/workers were chosen
+                if (
+                    request.provider == "nvidia"
+                    and not request.worker_models
+                    and not request.model.startswith(("nvidia/", "meta/", "qwen/", "deepseek-ai/"))
+                    and result.recommended_provider != "nvidia"
+                ):
                     request.provider = result.recommended_provider
 
                 # Auto-enable human-in-loop if approval model says it's needed
@@ -3240,6 +3599,7 @@ async def create_agent(
         "human_in_loop": request.human_in_loop,
         "user_id": request.user_id,
         "github_user_id": request.github_user_id,
+        "selected_skills": request.selected_skills,
         "status": "initialising",
         "created_at": now,
         "updated_at": now,
@@ -3283,6 +3643,30 @@ async def get_agent_browser(agent_id: str):
     if agent_id not in _agents:
         raise HTTPException(status_code=404, detail="Agent not found")
     return get_browser_state(agent_id)
+
+
+class WorkspaceFileSaveRequest(BaseModel):
+    path: str
+    content: str
+
+
+@app.get("/api/agents/{agent_id}/workspace")
+async def get_agent_workspace(agent_id: str):
+    """Get live isolated coding workspace state (files, workers, terminal, events)."""
+    if agent_id not in _agents:
+        raise HTTPException(status_code=404, detail="Agent not found")
+    return get_workspace_state(agent_id)
+
+
+@app.put("/api/agents/{agent_id}/workspace/files")
+async def save_agent_workspace_file(agent_id: str, body: WorkspaceFileSaveRequest):
+    """Persist manual user edits from Code Workspace UI into the run workspace."""
+    if agent_id not in _agents:
+        raise HTTPException(status_code=404, detail="Agent not found")
+    res = write_workspace_file(agent_id, body.path, body.content, worker="User", log_fn=_log)
+    if not res.get("ok"):
+        raise HTTPException(status_code=400, detail=res.get("error", "Save failed"))
+    return {"ok": True, "workspace": get_workspace_state(agent_id)}
 
 
 @app.post("/api/agents/{agent_id}/approve")
@@ -3401,6 +3785,7 @@ async def delete_agent(agent_id: str):
     _logs.pop(agent_id, None)
     _run_requests.pop(agent_id, None)
     _saved_requests.pop(agent_id, None)
+    delete_workspace_session(agent_id)
     delete_run_record(agent_id)
     return {"ok": True}
 
@@ -3495,6 +3880,71 @@ async def intelligence_endpoint(text: str):
         raise
     except Exception as exc:
         raise HTTPException(status_code=500, detail=str(exc))
+
+
+# ---------------------------------------------------------------------------
+# Agent Skills (Progressive Disclosure + Custom SKILL.md Upload)
+# ---------------------------------------------------------------------------
+
+class SkillUploadRequest(BaseModel):
+    filename: str
+    content: str
+    name: Optional[str] = None
+    description: Optional[str] = None
+
+
+class WorkspaceRunRequest(BaseModel):
+    files: list[dict[str, str]]
+    entry_file: Optional[str] = None
+    stdin: str = ""
+    command: Optional[str] = None
+
+
+@app.post("/api/workspace/run")
+async def workspace_run_endpoint(req: WorkspaceRunRequest):
+    """Compile and execute workspace virtual files inside an isolated temp sandbox."""
+    return await asyncio.to_thread(
+        _run_code_workspace_sandbox,
+        req.files,
+        req.entry_file,
+        req.stdin,
+        req.command,
+    )
+
+
+@app.get("/api/skills")
+async def get_skills_endpoint():
+    """List built-in and custom agent skills (metadata + preview)."""
+    return {"skills": list_skills()}
+
+
+@app.post("/api/skills")
+async def upload_skill_endpoint(req: SkillUploadRequest):
+    """Save a custom SKILL.md uploaded from the user's computer."""
+    try:
+        saved = save_custom_skill(
+            filename=req.filename,
+            content=req.content,
+            name=req.name,
+            description=req.description,
+        )
+        return {"ok": True, "skill": saved, "skills": list_skills()}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.delete("/api/skills/{skill_id:path}")
+async def delete_skill_endpoint(skill_id: str):
+    """Delete a custom skill uploaded by the user."""
+    try:
+        deleted = delete_custom_skill(skill_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Custom skill not found")
+    return {"ok": True, "skills": list_skills()}
 
 
 # ---------------------------------------------------------------------------

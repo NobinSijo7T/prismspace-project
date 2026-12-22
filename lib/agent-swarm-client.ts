@@ -43,6 +43,12 @@ export interface SwarmAgent {
   resumable?: boolean;
   graph_node?: string | null;
   worker_models?: Array<{ model: string; provider: ModelProvider }>;
+  semantic_plan?: {
+    tab_mode?: string;
+    program_kind?: string;
+    reason?: string;
+    assignments?: Array<Record<string, unknown>>;
+  };
   pending_approval?: {
     id: string;
     tool: string;
@@ -83,6 +89,18 @@ export interface McpServerListResponse {
   env_file?: string;
 }
 
+export interface SwarmSkill {
+  id: string;
+  slug: string;
+  name: string;
+  description: string;
+  category: string;
+  tags: string[];
+  source: 'builtin' | 'custom';
+  char_count: number;
+  preview: string;
+}
+
 export interface CreateAgentPayload {
   objective: string;
   model?: string;
@@ -94,6 +112,7 @@ export interface CreateAgentPayload {
   user_id?: string;
   github_user_id?: string;
   worker_models?: Array<{ model: string; provider: ModelProvider; api_key?: string }>;
+  selected_skills?: string[];
 }
 
 export interface SwarmIntelligence {
@@ -246,6 +265,7 @@ export async function createAgent(payload: CreateAgentPayload): Promise<SwarmAge
       user_id: payload.user_id ?? getGmailUserId() ?? undefined,
       github_user_id: payload.github_user_id ?? getGithubUserId() ?? undefined,
       worker_models: payload.worker_models ?? undefined,
+      selected_skills: payload.selected_skills?.length ? payload.selected_skills : undefined,
     }),
   });
   if (!res.ok) throw new Error(`Failed to create agent: ${res.status}`);
@@ -258,10 +278,84 @@ export async function getAgent(id: string): Promise<SwarmAgent> {
   return res.json();
 }
 
+export interface AgentWorkspaceFile {
+  path: string;
+  language: string;
+  content: string;
+  updated_by?: string;
+  updated_at?: string;
+  action?: 'created' | 'updated';
+  size?: number;
+}
+
+export interface AgentWorkspaceWorker {
+  id: string;
+  role: string;
+  color: string;
+  status: string;
+  action: string;
+  active_file: string | null;
+  updated_at: string;
+}
+
+export interface AgentWorkspaceEvent {
+  id: string;
+  timestamp: string;
+  worker: string;
+  color: string;
+  type: 'file' | 'command' | 'check' | 'debug' | 'status';
+  summary: string;
+  detail?: string | null;
+  ok?: boolean | null;
+}
+
+export interface AgentWorkspaceTerminalLine {
+  id: string;
+  timestamp: string;
+  worker: string;
+  type: 'cmd' | 'stdout' | 'stderr' | 'check' | 'info';
+  text: string;
+}
+
+export interface AgentWorkspaceState {
+  run_id: string;
+  enabled: boolean;
+  active: boolean;
+  objective: string;
+  files: AgentWorkspaceFile[];
+  workers: AgentWorkspaceWorker[];
+  events: AgentWorkspaceEvent[];
+  terminal: AgentWorkspaceTerminalLine[];
+  active_file: string | null;
+  preview_ready: boolean;
+  checks_passed: boolean | null;
+  updated_at: string;
+}
+
 export async function getAgentBrowserState(id: string): Promise<AgentBrowserState> {
   const res = await fetch(`${BASE}/agents/${id}/browser`, { cache: 'no-store' });
   if (!res.ok) throw new Error(`Browser state unavailable: ${res.status}`);
   return res.json() as Promise<AgentBrowserState>;
+}
+
+export async function getAgentWorkspaceState(id: string): Promise<AgentWorkspaceState> {
+  const res = await fetch(`${BASE}/agents/${id}/workspace`, { cache: 'no-store' });
+  if (!res.ok) throw new Error(`Workspace state unavailable: ${res.status}`);
+  return res.json() as Promise<AgentWorkspaceState>;
+}
+
+export async function saveAgentWorkspaceFile(
+  id: string,
+  path: string,
+  content: string,
+): Promise<{ ok: boolean; workspace: AgentWorkspaceState }> {
+  const res = await fetch(`${BASE}/agents/${id}/workspace`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ path, content }),
+  });
+  if (!res.ok) throw new Error(`Workspace save failed: ${res.status}`);
+  return res.json() as Promise<{ ok: boolean; workspace: AgentWorkspaceState }>;
 }
 
 export async function analyzeSwarmIntelligence(text: string): Promise<SwarmIntelligence> {
@@ -326,6 +420,7 @@ export async function listAgentCheckpoints(id: string): Promise<SwarmCheckpoint[
 
 export async function deleteAgent(id: string): Promise<void> {
   const res = await fetch(`${BASE}/agents/${id}`, { method: 'DELETE' });
+  if (res.status === 404) return;
   if (!res.ok) throw new Error(`Delete failed: ${res.status}`);
   capturePrismEvent('agent_deleted');
 }
@@ -526,4 +621,62 @@ export const STATUS_COLORS: Record<AgentStatus, string> = {
 
 export function isTerminal(status: AgentStatus): boolean {
   return ['completed', 'failed', 'cancelled'].includes(status);
+}
+
+// ── Agent Skills ──────────────────────────────────────────────────────────────
+
+export async function listSwarmSkills(): Promise<SwarmSkill[]> {
+  const res = await fetch(`${BASE}/skills`, { cache: 'no-store' });
+  if (!res.ok) throw new Error(`Failed to list skills: ${res.status}`);
+  const data = await res.json();
+  return (data.skills ?? []) as SwarmSkill[];
+}
+
+export async function uploadCustomSkill(payload: {
+  filename: string;
+  content: string;
+  name?: string;
+  description?: string;
+}): Promise<{ skill: SwarmSkill; skills: SwarmSkill[] }> {
+  const res = await fetch(`${BASE}/skills`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.detail ?? `Failed to upload skill: ${res.status}`);
+  return { skill: data.skill as SwarmSkill, skills: (data.skills ?? []) as SwarmSkill[] };
+}
+
+export async function deleteCustomSkill(skillId: string): Promise<SwarmSkill[]> {
+  const res = await fetch(`${BASE}/skills/${encodeURIComponent(skillId)}`, {
+    method: 'DELETE',
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.detail ?? `Failed to delete skill: ${res.status}`);
+  return (data.skills ?? []) as SwarmSkill[];
+}
+
+export interface WorkspaceRunResult {
+  ok: boolean;
+  exit_code: number;
+  language: string;
+  entry_file?: string;
+  stdout: string;
+  stderr: string;
+  duration_ms: number;
+}
+
+export async function runCodeWorkspace(payload: {
+  files: Array<{ path: string; content: string }>;
+  entry_file?: string;
+  stdin?: string;
+  command?: string;
+}): Promise<WorkspaceRunResult> {
+  const res = await fetch(`${BASE}/workspace/run`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  return res.json();
 }

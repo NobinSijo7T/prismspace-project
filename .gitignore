@@ -75,4 +75,6 @@ brag-output-*/
 # LangGraph runtime SQLite checkpoint & run stores
 backend/.swarm_checkpoints.db*
 backend/.swarm_runs.db*
+backend/hive_runs.db*
+backend/.workspaces/
 

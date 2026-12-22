@@ -4,18 +4,6 @@
  */
 'use client';
 
-/**
- * components/SwarmModelSelect.tsx
- * ──────────────────────────────
- * Rich Model Dropdown for Agent Swarm nodes and routing.
- * Features:
- * - Brand vector logos for all model providers (NVIDIA, Groq, OpenAI, Anthropic, Google, DeepSeek, OpenRouter)
- * - Model provider segregation with interactive tabs
- * - Live fuzzy search across 29+ models and capabilities
- * - BYOK badges and key configuration link
- * - High-voltage cyber-glass styling matching PrismSpace design system
- */
-
 import React, { useState, useMemo, useRef, useCallback, useEffect } from 'react';
 import {
   Check,
@@ -25,7 +13,6 @@ import {
   Search,
   KeyRound,
   X,
-  Sparkles,
 } from 'lucide-react';
 import {
   DropdownMenu,
@@ -64,19 +51,17 @@ export interface SwarmModelSelectProps {
 
 const PROVIDER_TABS: {
   id: 'all' | ByokProviderId;
-  label: string;
   shortLabel: string;
-  color: string;
   icon?: React.ReactNode;
 }[] = [
-  { id: 'all', label: 'All Models', shortLabel: 'All', color: '#00df81' },
-  { id: 'nvidia', label: 'NVIDIA NIM', shortLabel: 'NVIDIA', color: '#76B900', icon: NVIDIA_ICON },
-  { id: 'groq', label: 'Groq Cloud', shortLabel: 'Groq', color: '#F55036', icon: GROQ_ICON },
-  { id: 'openai', label: 'OpenAI', shortLabel: 'OpenAI', color: '#10A37F', icon: OPENAI_ICON },
-  { id: 'anthropic', label: 'Anthropic Claude', shortLabel: 'Claude', color: '#D97706', icon: ANTHROPIC_ICON },
-  { id: 'google', label: 'Google Gemini', shortLabel: 'Google', color: '#4285F4', icon: GEMINI_ICON },
-  { id: 'deepseek', label: 'DeepSeek', shortLabel: 'DeepSeek', color: '#0284c7', icon: DEEPSEEK_ICON },
-  { id: 'openrouter', label: 'OpenRouter', shortLabel: 'OpenRouter', color: '#6366F1', icon: OPENROUTER_ICON },
+  { id: 'all', shortLabel: 'All' },
+  { id: 'nvidia', shortLabel: 'NVIDIA', icon: NVIDIA_ICON },
+  { id: 'groq', shortLabel: 'Groq', icon: GROQ_ICON },
+  { id: 'openai', shortLabel: 'OpenAI', icon: OPENAI_ICON },
+  { id: 'anthropic', shortLabel: 'Claude', icon: ANTHROPIC_ICON },
+  { id: 'google', shortLabel: 'Google', icon: GEMINI_ICON },
+  { id: 'deepseek', shortLabel: 'DeepSeek', icon: DEEPSEEK_ICON },
+  { id: 'openrouter', shortLabel: 'OpenRouter', icon: OPENROUTER_ICON },
 ];
 
 export function SwarmModelSelect({
@@ -116,7 +101,6 @@ export function SwarmModelSelect({
     tabsContainerRef.current?.scrollBy({ left: offset, behavior: 'smooth' });
   };
 
-  // Normalize active model object
   const activeModelObj = useMemo(() => {
     const found = models.find((m) => m.id === value);
     if (found) return found;
@@ -135,7 +119,6 @@ export function SwarmModelSelect({
     return BYOK_PROVIDERS.find((p) => p.id === provId) || BYOK_PROVIDERS[0];
   }, [activeModelObj]);
 
-  // Filter models by active provider tab & search query
   const filteredModels = useMemo(() => {
     const q = searchQuery.toLowerCase().trim();
     return models.filter((m) => {
@@ -159,68 +142,53 @@ export function SwarmModelSelect({
         type="button"
         disabled={disabled}
         className={cn(
-          'group relative flex w-full items-center justify-between gap-2 rounded-lg border border-white/[0.08] bg-black/30 px-2.5 py-2 text-left text-xs text-white transition-colors cursor-pointer outline-none select-none',
-          'hover:border-white/20 hover:bg-white/[0.04] focus-visible:border-[#00df81]/50',
+          'group relative flex w-full items-center justify-between gap-2 rounded-xl border border-white/[0.08] bg-white/[0.035] px-2.5 py-2 text-left text-xs text-white transition-all cursor-pointer outline-none select-none active:scale-[0.985]',
+          'hover:border-white/[0.16] hover:bg-white/[0.06] focus-visible:border-[#30d158]/60',
           disabled && 'opacity-50 pointer-events-none cursor-not-allowed',
           className
         )}
       >
         <div className="flex min-w-0 flex-1 items-center gap-2">
-          <div className="flex size-5 flex-shrink-0 items-center justify-center rounded-md border border-white/10 bg-black/40">
+          <div className="flex size-6 flex-shrink-0 items-center justify-center rounded-lg border border-white/[0.08] bg-white/[0.04]">
             {activeModelObj.icon || getModelIcon(activeModelObj.id, activeModelObj.provider)}
           </div>
           <div className="flex min-w-0 flex-1 flex-col">
             <div className="flex items-center gap-1.5 leading-tight">
-              <span className="truncate font-semibold text-white group-hover:text-[#00df81] transition-colors">
+              <span className="truncate font-medium text-white/95">
                 {activeModelObj.name}
               </span>
               {activeModelObj.hasCustomKey && (
                 <span
-                  title="BYOK key configured"
-                  className="inline-flex flex-shrink-0 items-center gap-0.5 rounded border border-[#00df81]/30 bg-[#00df81]/15 px-1 py-[0.5px] font-mono text-[7.5px] font-bold text-[#00df81] leading-none"
+                  title="Custom API key configured"
+                  className="inline-flex flex-shrink-0 items-center gap-0.5 rounded-full bg-[#30d158]/15 px-1.5 py-[1px] text-[9px] font-medium text-[#30d158] leading-none"
                 >
-                  <KeyRound className="size-2" />
-                  BYOK
+                  Key
                 </span>
               )}
             </div>
-            <div className="flex items-center gap-1.5 mt-0.5 leading-none">
-              <span className="text-[10px] text-slate-400">
-                {activeProviderConfig.name}
-              </span>
+            <div className="mt-0.5 flex items-center gap-1 text-[10.5px] leading-none text-white/45">
+              <span className="truncate">{activeProviderConfig.name}</span>
               {activeModelObj.badge && (
                 <>
-                  <span className="text-white/20 text-[9px]">·</span>
-                  <span className="truncate text-[10px] text-slate-500">
-                    {activeModelObj.badge}
-                  </span>
+                  <span className="text-white/25">·</span>
+                  <span className="truncate">{activeModelObj.badge}</span>
                 </>
               )}
             </div>
           </div>
         </div>
-        <ChevronDown className="size-3.5 flex-shrink-0 text-white/40 transition-transform duration-200 group-hover:text-white" />
+        <ChevronDown className="size-3.5 flex-shrink-0 text-white/40 transition-colors group-hover:text-white/70" />
       </DropdownMenuTrigger>
 
       <DropdownMenuContent
         align={align}
         side={side}
         sideOffset={6}
-        className={cn(
-          'z-[9999] flex w-[330px] sm:w-[360px] max-w-[calc(100vw-32px)] flex-col overflow-hidden rounded-2xl border border-[rgba(0,223,129,0.22)] bg-[#090c12]/98 p-0 font-mono text-xs text-white shadow-2xl backdrop-blur-2xl'
-        )}
+        className="z-[9999] flex w-[330px] sm:w-[356px] max-w-[calc(100vw-32px)] flex-col overflow-hidden rounded-2xl border border-white/[0.12] bg-[#161920]/95 p-0 text-xs text-white shadow-2xl backdrop-blur-2xl"
       >
-        {/* ── Header: Title & Model Count ── */}
-        <div className="flex items-center justify-between border-b border-white/[0.08] bg-black/40 px-3 py-2">
-          <div className="flex items-center gap-1.5">
-            <span className="size-2 rounded-full bg-[#00df81] animate-pulse" />
-            <span className="text-[10.5px] font-bold uppercase tracking-wider text-white/90">
-              Model Selection
-            </span>
-            <span className="rounded bg-white/[0.06] px-1.5 py-0.5 text-[9px] text-white/50">
-              {filteredModels.length}/{models.length}
-            </span>
-          </div>
+        {/* Header */}
+        <div className="flex items-center justify-between border-b border-white/[0.08] px-3 py-2.5">
+          <span className="text-xs font-semibold text-white/90">Models</span>
           {onOpenByok && (
             <button
               type="button"
@@ -229,19 +197,18 @@ export function SwarmModelSelect({
                 e.stopPropagation();
                 onOpenByok();
               }}
-              className="inline-flex items-center gap-1 rounded-md border border-[#00df81]/25 bg-[#00df81]/10 px-2 py-0.5 text-[10px] font-medium text-[#00df81] hover:bg-[#00df81]/20 transition-all cursor-pointer"
+              className="inline-flex items-center gap-1 rounded-lg bg-white/[0.06] px-2 py-1 text-[11px] font-medium text-white/80 transition-colors hover:bg-white/[0.12] hover:text-white cursor-pointer"
             >
-              <KeyRound className="size-2.5" />
-              BYOK Keys
+              <KeyRound className="size-3 text-[#30d158]" />
+              API Keys
             </button>
           )}
         </div>
 
-        {/* ── Model Providers Segregation Tabs with Custom Horizontal Scrollbar ── */}
-        <div className="relative border-b border-white/[0.06] bg-black/25">
-          {/* Left scroll button & gradient fade */}
+        {/* Provider Filter Tabs */}
+        <div className="relative border-b border-white/[0.07]">
           {canScrollLeft && (
-            <div className="pointer-events-none absolute left-0 top-0 bottom-0 z-10 flex items-center bg-gradient-to-r from-[#090c12] via-[#090c12]/90 to-transparent pl-1 pr-3">
+            <div className="pointer-events-none absolute left-0 top-0 bottom-0 z-10 flex items-center bg-gradient-to-r from-[#161920] via-[#161920]/90 to-transparent pl-1 pr-3">
               <button
                 type="button"
                 onClick={(e) => {
@@ -249,17 +216,16 @@ export function SwarmModelSelect({
                   e.stopPropagation();
                   scrollTabs(-110);
                 }}
-                className="pointer-events-auto flex size-4 items-center justify-center rounded-full border border-white/15 bg-[#090c12] text-white/70 hover:border-[#00df81]/60 hover:bg-[#00df81]/20 hover:text-[#00df81] transition-all cursor-pointer shadow-lg"
+                className="pointer-events-auto flex size-5 items-center justify-center rounded-full border border-white/10 bg-[#1c2028] text-white/70 hover:text-white transition-colors cursor-pointer"
                 aria-label="Scroll left"
               >
-                <ChevronLeft className="size-2.5" />
+                <ChevronLeft className="size-3" />
               </button>
             </div>
           )}
 
-          {/* Right scroll button & gradient fade */}
           {canScrollRight && (
-            <div className="pointer-events-none absolute right-0 top-0 bottom-0 z-10 flex items-center justify-end bg-gradient-to-l from-[#090c12] via-[#090c12]/90 to-transparent pr-1 pl-3">
+            <div className="pointer-events-none absolute right-0 top-0 bottom-0 z-10 flex items-center justify-end bg-gradient-to-l from-[#161920] via-[#161920]/90 to-transparent pr-1 pl-3">
               <button
                 type="button"
                 onClick={(e) => {
@@ -267,10 +233,10 @@ export function SwarmModelSelect({
                   e.stopPropagation();
                   scrollTabs(110);
                 }}
-                className="pointer-events-auto flex size-4 items-center justify-center rounded-full border border-white/15 bg-[#090c12] text-white/70 hover:border-[#00df81]/60 hover:bg-[#00df81]/20 hover:text-[#00df81] transition-all cursor-pointer shadow-lg"
+                className="pointer-events-auto flex size-5 items-center justify-center rounded-full border border-white/10 bg-[#1c2028] text-white/70 hover:text-white transition-colors cursor-pointer"
                 aria-label="Scroll right"
               >
-                <ChevronRight className="size-2.5" />
+                <ChevronRight className="size-3" />
               </button>
             </div>
           )}
@@ -283,7 +249,7 @@ export function SwarmModelSelect({
                 e.currentTarget.scrollLeft += e.deltaY;
               }
             }}
-            className="flex items-center gap-1 overflow-x-auto px-2 pt-1.5 pb-2 custom-horizontal-scrollbar select-none"
+            className="flex items-center gap-1 overflow-x-auto px-2.5 py-2 custom-horizontal-scrollbar select-none"
           >
             {PROVIDER_TABS.map((tab) => {
               const isActive = activeTab === tab.id;
@@ -302,16 +268,11 @@ export function SwarmModelSelect({
                     });
                   }}
                   className={cn(
-                    'inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[9.5px] font-semibold whitespace-nowrap transition-all cursor-pointer leading-none flex-shrink-0',
+                    'inline-flex flex-shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-medium whitespace-nowrap transition-colors cursor-pointer',
                     isActive
-                      ? 'border shadow-[0_0_10px_rgba(0,223,129,0.15)] font-bold'
-                      : 'border border-white/[0.05] bg-white/[0.02] text-white/55 hover:bg-white/[0.06] hover:text-white'
+                      ? 'bg-white/[0.14] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]'
+                      : 'text-white/50 hover:bg-white/[0.06] hover:text-white/85'
                   )}
-                  style={{
-                    borderColor: isActive ? (tab.id === 'all' ? '#00df81' : tab.color) : undefined,
-                    background: isActive ? `${tab.id === 'all' ? '#00df81' : tab.color}20` : undefined,
-                    color: isActive ? (tab.id === 'all' ? '#00df81' : tab.color) : undefined,
-                  }}
                 >
                   {tab.icon && <span className="flex-shrink-0">{tab.icon}</span>}
                   <span>{tab.shortLabel}</span>
@@ -321,10 +282,10 @@ export function SwarmModelSelect({
           </div>
         </div>
 
-        {/* ── Search Input ── */}
-        <div className="border-b border-white/[0.06] bg-black/15 p-2">
+        {/* Search Input */}
+        <div className="border-b border-white/[0.07] p-2">
           <div className="relative flex items-center">
-            <Search className="pointer-events-none absolute left-2.5 size-3.5 text-white/40" />
+            <Search className="pointer-events-none absolute left-2.5 size-3.5 text-white/35" />
             <input
               ref={searchInputRef}
               type="text"
@@ -332,8 +293,8 @@ export function SwarmModelSelect({
               onChange={(e) => setSearchQuery(e.target.value)}
               onClick={(e) => e.stopPropagation()}
               onKeyDown={(e) => e.stopPropagation()}
-              placeholder="Filter by name, tags (e.g. 70b, sonnet, r1)..."
-              className="h-7 w-full rounded-lg border border-white/[0.08] bg-white/[0.04] pl-8 pr-7 text-[11px] text-white placeholder-white/40 outline-none transition-all focus:border-[#00df81]/50 focus:bg-white/[0.07]"
+              placeholder="Search models…"
+              className="h-8 w-full rounded-lg bg-white/[0.05] pl-8 pr-7 text-xs text-white placeholder-white/35 outline-none ring-1 ring-white/[0.07] transition-colors focus:bg-white/[0.08] focus:ring-white/20"
             />
             {searchQuery && (
               <button
@@ -344,19 +305,20 @@ export function SwarmModelSelect({
                   setSearchQuery('');
                   searchInputRef.current?.focus();
                 }}
-                className="absolute right-2 text-white/40 hover:text-white"
+                className="absolute right-2 text-white/40 hover:text-white cursor-pointer"
+                aria-label="Clear search"
               >
-                <X className="size-3" />
+                <X className="size-3.5" />
               </button>
             )}
           </div>
         </div>
 
-        {/* ── Models List ── */}
-        <div className="max-h-[240px] overflow-y-auto p-1.5 space-y-1 custom-scrollbar">
+        {/* Models List */}
+        <div className="max-h-[248px] space-y-0.5 overflow-y-auto p-1.5 custom-scrollbar">
           {filteredModels.length === 0 ? (
             <div className="py-8 text-center text-xs text-white/40">
-              No models found matching &quot;{searchQuery}&quot;
+              No models found
             </div>
           ) : (
             filteredModels.map((m) => {
@@ -370,77 +332,46 @@ export function SwarmModelSelect({
                   onClick={() => onChange(m.id, provId)}
                   onSelect={() => onChange(m.id, provId)}
                   className={cn(
-                    'group/item flex w-full items-center justify-between gap-2 rounded-xl p-2 text-left transition-all cursor-pointer outline-none',
+                    'flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left transition-colors cursor-pointer outline-none',
                     isSelected
-                      ? 'border border-[#00df81]/30 bg-[#00df81]/12 text-[#00df81]'
-                      : 'border border-transparent hover:border-white/[0.08] hover:bg-white/[0.05] text-white/80 hover:text-white'
+                      ? 'bg-white/[0.1] text-white'
+                      : 'text-white/80 hover:bg-white/[0.05] hover:text-white'
                   )}
                 >
                   <div className="flex min-w-0 flex-1 items-center gap-2.5">
-                    <div className="flex size-6 flex-shrink-0 items-center justify-center rounded-lg border border-white/10 bg-black/40">
+                    <div className="flex size-6 flex-shrink-0 items-center justify-center rounded-lg border border-white/[0.08] bg-white/[0.04]">
                       {m.icon || getModelIcon(m.id, provId)}
                     </div>
                     <div className="flex min-w-0 flex-1 flex-col">
                       <div className="flex items-center gap-1.5 leading-tight">
-                        <span
-                          className={cn(
-                            'truncate font-medium text-xs',
-                            isSelected ? 'text-[#00df81] font-bold' : 'text-white'
-                          )}
-                        >
+                        <span className={cn('truncate text-xs', isSelected ? 'font-semibold text-white' : 'font-medium text-white/90')}>
                           {m.name}
                         </span>
                         {m.hasCustomKey && (
-                          <span
-                            title="Custom key configured"
-                            className="inline-flex flex-shrink-0 items-center gap-0.5 rounded border border-[#00df81]/30 bg-[#00df81]/15 px-1 py-[0.5px] font-mono text-[7.5px] font-bold text-[#00df81] leading-none"
-                          >
-                            <KeyRound className="size-2" />
-                            BYOK
+                          <span className="inline-flex flex-shrink-0 items-center rounded-full bg-[#30d158]/15 px-1.5 py-[1px] text-[9px] font-medium text-[#30d158]">
+                            Key
                           </span>
                         )}
                       </div>
-                      <div className="flex items-center gap-1.5 mt-0.5 leading-none">
-                        <span
-                          className="text-[8.5px] font-semibold uppercase tracking-wider"
-                          style={{ color: provConfig?.color || '#00df81' }}
-                        >
-                          {provConfig?.name || provId}
-                        </span>
+                      <div className="mt-0.5 flex items-center gap-1.5 text-[10.5px] leading-none text-white/45">
+                        <span>{provConfig?.name || provId}</span>
                         {m.badge && (
                           <>
-                            <span className="text-white/20 text-[8px]">•</span>
-                            <span className="truncate text-[9px] text-white/45">
-                              {m.badge}
-                            </span>
+                            <span className="text-white/25">·</span>
+                            <span className="truncate">{m.badge}</span>
                           </>
                         )}
                       </div>
                     </div>
                   </div>
 
-                  <div className="flex flex-shrink-0 items-center ml-1">
-                    {isSelected ? (
-                      <div className="flex size-4 items-center justify-center rounded-full border border-[#00df81]/40 bg-[#00df81]/20 shadow-[0_0_8px_rgba(0,223,129,0.3)]">
-                        <Check className="size-2.5 text-[#00df81]" />
-                      </div>
-                    ) : null}
-                  </div>
+                  {isSelected && (
+                    <Check className="size-3.5 flex-shrink-0 text-[#30d158]" />
+                  )}
                 </DropdownMenuItem>
               );
             })
           )}
-        </div>
-
-        {/* ── Footer ── */}
-        <div className="flex items-center justify-between border-t border-white/[0.06] bg-black/40 px-3 py-1.5 text-[9.5px] text-white/40">
-          <span className="truncate mr-2">
-            Active:{' '}
-            <span className="text-[#00df81] font-semibold">
-              {activeModelObj.name}
-            </span>
-          </span>
-          <span className="flex-shrink-0 text-white/30">Esc to close</span>
         </div>
       </DropdownMenuContent>
     </DropdownMenu>
